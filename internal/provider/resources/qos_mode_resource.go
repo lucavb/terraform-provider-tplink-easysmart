@@ -72,7 +72,10 @@ func (r *qosModeResource) Create(ctx context.Context, req resource.CreateRequest
 }
 
 func (r *qosModeResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
-	state, ok := r.readQoSMode(ctx, &resp.Diagnostics)
+	// The qosMode byte @0x847 is live-poke-proven for all three UI modes, so
+	// Read uses the binary config backup. The .htm helper readQoSMode remains
+	// the post-apply refresh path (no flash-commit timing assumption).
+	state, ok := r.readQoSModeFromConfig(ctx, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -146,6 +149,27 @@ func (r *qosModeResource) readQoSMode(ctx context.Context, diags *diag.Diagnosti
 	modeName, ok := qosModeName(mode.Mode)
 	if !ok {
 		diags.AddError("Unsupported QoS mode", fmt.Sprintf("Observed unsupported QoS mode value %d.", mode.Mode))
+		return qosModeResourceModel{}, false
+	}
+
+	return qosModeResourceModel{
+		ID:   types.StringValue(qosModeID),
+		Mode: types.StringValue(modeName),
+	}, true
+}
+
+// readQoSModeFromConfig refreshes the QoS mode from the binary config
+// backup: qosMode = 6 − byte@0x847, live-poke-proven for all three UI modes.
+// The .htm helper readQoSMode remains the post-apply refresh path.
+func (r *qosModeResource) readQoSModeFromConfig(ctx context.Context, diags *diag.Diagnostics) (qosModeResourceModel, bool) {
+	cfg, ok := fetchConfigBackup(ctx, r.client, diags)
+	if !ok {
+		return qosModeResourceModel{}, false
+	}
+
+	modeName, ok := qosModeName(cfg.QosMode)
+	if !ok {
+		diags.AddError("Unsupported QoS mode", fmt.Sprintf("Observed unsupported QoS mode value %d.", cfg.QosMode))
 		return qosModeResourceModel{}, false
 	}
 

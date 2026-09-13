@@ -341,6 +341,30 @@ func (c *Client) UpdatePortSettings(ctx context.Context, portID int, enabled *bo
 	return err
 }
 
+// FetchConfigBackup downloads the binary config backup
+// (GET /config_back.cgi?btnBackup=Backup+Config) using the existing session.
+func (c *Client) FetchConfigBackup(ctx context.Context) ([]byte, error) {
+	query := url.Values{"btnBackup": []string{"Backup Config"}}
+	return c.fetchProtectedRaw(ctx, "/config_back.cgi?"+query.Encode())
+}
+
+// GetConfigBackup downloads the binary config backup and decodes it into a
+// parser.Config. Download and decode failures are returned unchanged so
+// resource reads surface them instead of silently falling back.
+func (c *Client) GetConfigBackup(ctx context.Context) (parser.Config, error) {
+	raw, err := c.FetchConfigBackup(ctx)
+	if err != nil {
+		return parser.Config{}, err
+	}
+
+	cfg, err := parser.ParseConfigBackup(raw)
+	if err != nil {
+		return parser.Config{}, err
+	}
+
+	return cfg, nil
+}
+
 func (c *Client) fetchProtectedPage(ctx context.Context, path string) (string, error) {
 	body, err := c.doRequest(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
@@ -380,10 +404,32 @@ func (c *Client) doForm(ctx context.Context, path string, form url.Values) (stri
 	return c.doRequest(ctx, http.MethodPost, path, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 }
 
+// fetchProtectedRaw performs a GET against a session-protected route and
+// returns the raw response bytes, rejecting login-page redirects.
+func (c *Client) fetchProtectedRaw(ctx context.Context, path string) ([]byte, error) {
+	raw, err := c.doRequestRaw(ctx, http.MethodGet, path, "", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if session.IsLoginPage(string(raw)) {
+		return nil, client.ErrPageReturnedLogin
+	}
+
+	return raw, nil
+}
+
 func (c *Client) doRequest(ctx context.Context, method string, path string, contentType string, body io.Reader) (string, error) {
+	raw, err := c.doRequestRaw(ctx, method, path, contentType, body)
+	return string(raw), err
+}
+
+// doRequestRaw performs an HTTP request using the session-bound client and
+// returns the raw response bytes without any text or charset conversion.
+func (c *Client) doRequestRaw(ctx context.Context, method string, path string, contentType string, body io.Reader) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -391,20 +437,20 @@ func (c *Client) doRequest(ctx context.Context, method string, path string, cont
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", fmt.Errorf("unexpected status %d from %s", resp.StatusCode, path)
+		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, path)
 	}
 
-	return string(raw), nil
+	return raw, nil
 }
 
 func firstString(value any) string {

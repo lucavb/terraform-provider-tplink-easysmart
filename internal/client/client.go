@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/model"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/parser"
 )
 
 type Config struct {
@@ -17,6 +18,11 @@ type Config struct {
 }
 
 type Client interface {
+	// GetConfigBackup downloads and decodes the binary config backup
+	// (GET /config_back.cgi). Read paths rebind to this verified snapshot
+	// for empirically confirmed fields; download and decode failures are
+	// returned so callers surface them instead of falling back.
+	GetConfigBackup(context.Context) (parser.Config, error)
 	Authenticate(context.Context) error
 	GetSystemInfo(context.Context) (model.SystemInfo, error)
 	GetPorts(context.Context) ([]model.Port, error)

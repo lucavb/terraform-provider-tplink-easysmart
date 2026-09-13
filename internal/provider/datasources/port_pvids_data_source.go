@@ -55,17 +55,19 @@ func (d *portPVIDsDataSource) Configure(_ context.Context, req datasource.Config
 }
 
 func (d *portPVIDsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
-	pvids, err := d.client.GetPVIDs(ctx)
+	// The PVID table is diff-confirmed in the binary config backup, so the
+	// datasource reads the verified cfg snapshot instead of the PVID page.
+	cfg, err := d.client.GetConfigBackup(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read port PVID inventory", err.Error())
 		return
 	}
 
-	values := make([]attr.Value, 0, len(pvids))
-	for _, entry := range pvids {
+	values := make([]attr.Value, 0, len(cfg.PVIDs))
+	for idx, pvid := range cfg.PVIDs {
 		value, diags := types.ObjectValue(portPVIDObjectType().AttrTypes, map[string]attr.Value{
-			"port_id": types.Int64Value(int64(entry.PortID)),
-			"pvid":    types.Int64Value(int64(entry.PVID)),
+			"port_id": types.Int64Value(int64(idx + 1)),
+			"pvid":    types.Int64Value(int64(pvid)),
 		})
 		resp.Diagnostics.Append(diags...)
 		values = append(values, value)

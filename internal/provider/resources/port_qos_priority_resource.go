@@ -83,7 +83,7 @@ func (r *portQoSPriorityResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 
-	refreshed, found, diags := r.readPriority(ctx, state.PortID.ValueInt64())
+	refreshed, found, diags := r.readPriorityFromConfig(ctx, state.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -162,6 +162,46 @@ func (r *portQoSPriorityResource) apply(ctx context.Context, plan portQoSPriorit
 	}
 
 	return refreshed, true
+}
+
+// readPriorityFromConfig refreshes one port's QoS priority from the binary
+// config backup (values 1-3 verified, 4 provisional). The undecodable value
+// 0 falls back to the .htm page model for this field only. The .htm helper
+// readPriority remains the post-apply refresh path.
+func (r *portQoSPriorityResource) readPriorityFromConfig(ctx context.Context, portID int64) (portQoSPriorityResourceModel, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
+	if !ok {
+		return portQoSPriorityResourceModel{}, false, diags
+	}
+
+	if portID < 1 || portID > int64(len(cfg.PortPriorities)) {
+		return portQoSPriorityResourceModel{}, false, diags
+	}
+
+	priority := cfg.PortPriorities[portID-1]
+	if priority == 0 {
+		// Unknown/undecodable pri byte: fall back to the .htm page model
+		// for the priority field only.
+		priorities, err := r.client.GetPortQoSPriorities(ctx)
+		if err != nil {
+			diags.AddError("Unable to read port QoS priorities for priority fallback", err.Error())
+			return portQoSPriorityResourceModel{}, false, diags
+		}
+		for _, entry := range priorities {
+			if int64(entry.PortID) == portID {
+				priority = entry.Priority
+				break
+			}
+		}
+	}
+
+	return portQoSPriorityResourceModel{
+		ID:       stringifyID(portID),
+		PortID:   types.Int64Value(portID),
+		Priority: types.Int64Value(int64(priority)),
+	}, true, diags
 }
 
 func (r *portQoSPriorityResource) readPriority(ctx context.Context, portID int64) (portQoSPriorityResourceModel, bool, diag.Diagnostics) {

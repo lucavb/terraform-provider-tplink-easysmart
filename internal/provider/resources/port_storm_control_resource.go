@@ -88,6 +88,12 @@ func (r *portStormControlResource) Create(ctx context.Context, req resource.Crea
 }
 
 func (r *portStormControlResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	// Deliberately FULLY .htm-based, unlike the other cfg-rebound resources:
+	// the cfg storm-rate array at 0x98 is live-poke-proven MULTICAST-ONLY,
+	// and UL/Broadcast storm rates are absent from the cfg entirely. A cfg
+	// hybrid would read rate 0 for a UL/Broadcast-only storm while the UI
+	// reports a real rate, so rate + enabled + types all come from the storm
+	// page (scInfo) via readStormControl.
 	var state portStormControlResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {

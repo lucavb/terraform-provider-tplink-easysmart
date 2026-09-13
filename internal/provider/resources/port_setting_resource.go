@@ -92,7 +92,7 @@ func (r *portSettingResource) Read(ctx context.Context, req resource.ReadRequest
 		return
 	}
 
-	refreshed, found, diags := r.readPort(ctx, state.PortID.ValueInt64())
+	refreshed, found, diags := r.readPortFromConfig(ctx, state.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -181,6 +181,56 @@ func (r *portSettingResource) apply(ctx context.Context, prior portSettingResour
 	}
 
 	return refreshed, true
+}
+
+// readPortFromConfig refreshes one port's settings from the binary config
+// backup: enabled and flow control are cfg-verified, speed comes from the
+// cfg capability decode with a per-field .htm fallback for the unobserved
+// decode value 0. The .htm helper readPort remains the post-apply refresh
+// path.
+func (r *portSettingResource) readPortFromConfig(ctx context.Context, portID int64) (portSettingResourceModel, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
+	if !ok {
+		return portSettingResourceModel{}, false, diags
+	}
+
+	if portID < 1 || portID > int64(len(cfg.Ports)) {
+		return portSettingResourceModel{}, false, diags
+	}
+
+	port := cfg.Ports[portID-1]
+
+	speed := cfg.SpdCfg[portID-1]
+	if speed == 0 {
+		// Unobserved capability state (decode 0): fall back to the .htm
+		// page model for the speed field only.
+		ports, err := r.client.GetPorts(ctx)
+		if err != nil {
+			diags.AddError("Unable to read ports for speed fallback", err.Error())
+			return portSettingResourceModel{}, false, diags
+		}
+		for _, candidate := range ports {
+			if int64(candidate.ID) == portID {
+				speed = candidate.SpeedConfig
+				break
+			}
+		}
+	}
+
+	flowControl := 0
+	if port.FlowControl {
+		flowControl = 1
+	}
+
+	return portSettingResourceModel{
+		ID:                stringifyID(portID),
+		PortID:            types.Int64Value(portID),
+		Enabled:           types.BoolValue(port.Enabled),
+		SpeedConfig:       types.Int64Value(int64(speed)),
+		FlowControlConfig: types.Int64Value(int64(flowControl)),
+	}, true, diags
 }
 
 func (r *portSettingResource) readPort(ctx context.Context, portID int64) (portSettingResourceModel, bool, diag.Diagnostics) {

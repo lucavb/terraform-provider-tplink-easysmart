@@ -83,7 +83,7 @@ func (r *portPVIDResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
-	refreshed, found, diags := r.readPortPVID(ctx, state.PortID.ValueInt64())
+	refreshed, found, diags := r.readPortPVIDFromConfig(ctx, state.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -180,6 +180,28 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 	}
 
 	return refreshed, true
+}
+
+// readPortPVIDFromConfig refreshes one port's PVID from the binary config
+// backup, whose PVID table is diff-confirmed. The .htm helper readPortPVID
+// remains the post-apply refresh path.
+func (r *portPVIDResource) readPortPVIDFromConfig(ctx context.Context, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
+	if !ok {
+		return portPVIDResourceModel{}, false, diags
+	}
+
+	if portID < 1 || portID > int64(len(cfg.PVIDs)) {
+		return portPVIDResourceModel{}, false, diags
+	}
+
+	return portPVIDResourceModel{
+		ID:     stringifyID(portID),
+		PortID: types.Int64Value(portID),
+		PVID:   types.Int64Value(int64(cfg.PVIDs[portID-1])),
+	}, true, diags
 }
 
 func (r *portPVIDResource) readPortPVID(ctx context.Context, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {

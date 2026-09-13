@@ -79,7 +79,10 @@ func (r *igmpSnoopingResource) Create(ctx context.Context, req resource.CreateRe
 }
 
 func (r *igmpSnoopingResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
-	state, ok := r.readIGMPSnooping(ctx, &resp.Diagnostics)
+	// Bytes 0x83e (state) and 0x83f (suppression) are live-poke-proven in
+	// both directions, so Read uses the binary config backup. The .htm
+	// helper readIGMPSnooping remains the post-apply refresh path.
+	state, ok := r.readIGMPSnoopingFromConfig(ctx, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -144,5 +147,23 @@ func (r *igmpSnoopingResource) readIGMPSnooping(ctx context.Context, diags *diag
 		ID:                       types.StringValue(igmpSnoopingID),
 		Enabled:                  types.BoolValue(state.Enabled),
 		ReportMessageSuppression: types.BoolValue(state.ReportMessageSuppression),
+	}, true
+}
+
+// readIGMPSnoopingFromConfig refreshes the IGMP snooping state and report
+// message suppression from the binary config backup: 0x83e = state,
+// 0x83f = suppression, both live-poke-proven. The schema only exposes these
+// two fields, so nothing needs the .htm payload here. The .htm helper
+// readIGMPSnooping remains the post-apply refresh path.
+func (r *igmpSnoopingResource) readIGMPSnoopingFromConfig(ctx context.Context, diags *diag.Diagnostics) (igmpSnoopingResourceModel, bool) {
+	cfg, ok := fetchConfigBackup(ctx, r.client, diags)
+	if !ok {
+		return igmpSnoopingResourceModel{}, false
+	}
+
+	return igmpSnoopingResourceModel{
+		ID:                       types.StringValue(igmpSnoopingID),
+		Enabled:                  types.BoolValue(cfg.IGMPEnabled),
+		ReportMessageSuppression: types.BoolValue(cfg.IGMPSuppression),
 	}, true
 }

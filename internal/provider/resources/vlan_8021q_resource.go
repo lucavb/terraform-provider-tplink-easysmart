@@ -125,7 +125,7 @@ func (r *vlan8021qResource) Read(ctx context.Context, req resource.ReadRequest, 
 		return
 	}
 
-	refreshed, found, diags := r.readVLAN(ctx, state.VLANID.ValueInt64())
+	refreshed, found, diags := r.readVLANFromConfig(ctx, state.VLANID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -272,6 +272,39 @@ func (r *vlan8021qResource) readVLAN(ctx context.Context, vlanID int64) (vlan802
 		taggedSet, taggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.TaggedPorts))
 		diags.Append(taggedDiags...)
 		untaggedSet, untaggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.UntaggedPorts))
+		diags.Append(untaggedDiags...)
+
+		return vlan8021qResourceModel{
+			ID:            stringifyID(vlanID),
+			VLANID:        types.Int64Value(vlanID),
+			Name:          types.StringValue(vlan.Name),
+			TaggedPorts:   taggedSet,
+			UntaggedPorts: untaggedSet,
+		}, true, diags
+	}
+
+	return vlan8021qResourceModel{}, false, diags
+}
+
+// readVLANFromConfig refreshes one VLAN from the binary config backup,
+// whose 802.1Q table layout is verified against the live UI. The .htm
+// helper readVLAN remains the post-apply refresh path.
+func (r *vlan8021qResource) readVLANFromConfig(ctx context.Context, vlanID int64) (vlan8021qResourceModel, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
+	if !ok {
+		return vlan8021qResourceModel{}, false, diags
+	}
+
+	for _, vlan := range cfg.VLANs {
+		if int64(vlan.ID) != vlanID {
+			continue
+		}
+
+		taggedSet, taggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.Tagged()))
+		diags.Append(taggedDiags...)
+		untaggedSet, untaggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.Untagged()))
 		diags.Append(untaggedDiags...)
 
 		return vlan8021qResourceModel{

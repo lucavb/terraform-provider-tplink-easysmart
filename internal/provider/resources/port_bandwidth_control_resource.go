@@ -88,7 +88,7 @@ func (r *portBandwidthControlResource) Read(ctx context.Context, req resource.Re
 		return
 	}
 
-	refreshed, found, diags := r.readBandwidthControl(ctx, state.PortID.ValueInt64())
+	refreshed, found, diags := r.readBandwidthControlFromConfig(ctx, state.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -173,6 +173,32 @@ func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandw
 	}
 
 	return refreshed, true
+}
+
+// readBandwidthControlFromConfig refreshes one port's bandwidth rates from
+// the binary config backup (ingress/egress tables bcInfo-verified; 0 = the
+// same unlimited representation the .htm path produced). The .htm helper
+// readBandwidthControl remains the post-apply refresh path.
+func (r *portBandwidthControlResource) readBandwidthControlFromConfig(ctx context.Context, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
+	if !ok {
+		return portBandwidthControlResourceModel{}, false, diags
+	}
+
+	if portID < 1 || portID > int64(len(cfg.BandwidthRates)) {
+		return portBandwidthControlResourceModel{}, false, diags
+	}
+
+	rate := cfg.BandwidthRates[portID-1]
+
+	return portBandwidthControlResourceModel{
+		ID:              stringifyID(portID),
+		PortID:          types.Int64Value(portID),
+		IngressRateKbps: types.Int64Value(int64(rate.IngressKbps)),
+		EgressRateKbps:  types.Int64Value(int64(rate.EgressKbps)),
+	}, true, diags
 }
 
 func (r *portBandwidthControlResource) readBandwidthControl(ctx context.Context, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
