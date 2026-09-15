@@ -13,6 +13,7 @@ import (
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/normalize"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -119,13 +120,22 @@ func (r *vlan8021qResource) Read(ctx context.Context, req resource.ReadRequest, 
 	r.lockMutation()
 	defer r.unlockMutation()
 
-	var state vlan8021qResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	var current vlan8021qResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	refreshed, found, diags := r.readVLANFromConfig(ctx, state.VLANID.ValueInt64())
+	// Drift read policy (ADR-0001): serve from the verified config-backup
+	// snapshot via the unified read seam. Errors surface as diagnostics;
+	// never silently fall back to the live pages.
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, found, diags := r.readVLAN(ctx, reader, current.VLANID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -220,7 +230,9 @@ func (r *vlan8021qResource) apply(ctx context.Context, plan vlan8021qResourceMod
 		return vlan8021qResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readVLAN(ctx, vlanID)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found, refreshDiags := r.readVLAN(ctx, r.client, vlanID)
 	diags.Append(refreshDiags...)
 	if diags.HasError() {
 		return vlan8021qResourceModel{}, false
@@ -255,10 +267,15 @@ func validateVLANName(name string) error {
 	return nil
 }
 
-func (r *vlan8021qResource) readVLAN(ctx context.Context, vlanID int64) (vlan8021qResourceModel, bool, diag.Diagnostics) {
+// readVLAN refreshes one VLAN entry from a state.Reader: from the snapshot
+// on the drift path (Read), and from the live pages on the post-apply
+// refresh path (apply passes the client itself, which satisfies
+// state.Reader by embedding the seam). Found/not-found semantics are
+// identical on both paths — a missing VLAN yields found=false.
+func (r *vlan8021qResource) readVLAN(ctx context.Context, reader state.Reader, vlanID int64) (vlan8021qResourceModel, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	table, err := r.client.GetVLANs(ctx)
+	table, err := reader.GetVLANs(ctx)
 	if err != nil {
 		diags.AddError("Unable to read VLAN table", err.Error())
 		return vlan8021qResourceModel{}, false, diags
@@ -272,39 +289,6 @@ func (r *vlan8021qResource) readVLAN(ctx context.Context, vlanID int64) (vlan802
 		taggedSet, taggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.TaggedPorts))
 		diags.Append(taggedDiags...)
 		untaggedSet, untaggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.UntaggedPorts))
-		diags.Append(untaggedDiags...)
-
-		return vlan8021qResourceModel{
-			ID:            stringifyID(vlanID),
-			VLANID:        types.Int64Value(vlanID),
-			Name:          types.StringValue(vlan.Name),
-			TaggedPorts:   taggedSet,
-			UntaggedPorts: untaggedSet,
-		}, true, diags
-	}
-
-	return vlan8021qResourceModel{}, false, diags
-}
-
-// readVLANFromConfig refreshes one VLAN from the binary config backup,
-// whose 802.1Q table layout is verified against the live UI. The .htm
-// helper readVLAN remains the post-apply refresh path.
-func (r *vlan8021qResource) readVLANFromConfig(ctx context.Context, vlanID int64) (vlan8021qResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
-	if !ok {
-		return vlan8021qResourceModel{}, false, diags
-	}
-
-	for _, vlan := range cfg.VLANs {
-		if int64(vlan.ID) != vlanID {
-			continue
-		}
-
-		taggedSet, taggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.Tagged()))
-		diags.Append(taggedDiags...)
-		untaggedSet, untaggedDiags := int64SetFromInts(ctx, normalize.NormalizePorts(vlan.Untagged()))
 		diags.Append(untaggedDiags...)
 
 		return vlan8021qResourceModel{

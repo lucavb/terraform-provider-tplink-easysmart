@@ -5,8 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/model"
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/parser"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 type Config struct {
@@ -18,23 +17,23 @@ type Config struct {
 }
 
 type Client interface {
-	// GetConfigBackup downloads and decodes the binary config backup
-	// (GET /config_back.cgi). Read paths rebind to this verified snapshot
-	// for empirically confirmed fields; download and decode failures are
-	// returned so callers surface them instead of falling back.
-	GetConfigBackup(context.Context) (parser.Config, error)
+	// Read seam. The eleven model-typed switch reads are unified in
+	// state.Reader: the live Web UI client serves them from the .htm pages,
+	// and the snapshot reader returned by Snapshot serves drift reads from
+	// the decoded config backup. Apply-refresh paths may pass the client
+	// itself wherever a state.Reader is expected.
+	state.Reader
+
+	// Snapshot eagerly fetches and decodes the binary config backup and
+	// returns a state.Reader over it (one fetch per call, mirroring the
+	// per-Read fetch of the pre-seam code). It is the only deep state read:
+	// drift paths serve from the returned snapshot reader, apply-refresh
+	// paths read through the client itself. Raw fetch/decode errors are
+	// returned unchanged so callers map them to diagnostics instead of
+	// silently falling back (ADR-0001).
+	Snapshot(context.Context) (state.Reader, error)
+
 	Authenticate(context.Context) error
-	GetSystemInfo(context.Context) (model.SystemInfo, error)
-	GetPorts(context.Context) ([]model.Port, error)
-	GetManagementIP(context.Context) (model.ManagementIP, error)
-	GetVLANs(context.Context) (model.VLANTable, error)
-	GetPVIDs(context.Context) ([]model.PortPVID, error)
-	GetIGMPSnooping(context.Context) (model.IGMPSnooping, error)
-	GetLAGs(context.Context) (model.LAGInfo, error)
-	GetQoSMode(context.Context) (model.QoSMode, error)
-	GetPortQoSPriorities(context.Context) ([]model.PortQoSPriority, error)
-	GetPortBandwidthControls(context.Context) ([]model.PortBandwidthControl, error)
-	GetPortStormControls(context.Context) ([]model.PortStormControl, error)
 	UpsertVLAN(context.Context, int, string, []int, []int) error
 	DeleteVLAN(context.Context, int) error
 	SetPortPVID(context.Context, int, int) error

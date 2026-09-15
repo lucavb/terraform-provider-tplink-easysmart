@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/parser"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/providerdata"
 )
 
@@ -62,18 +61,6 @@ func intsFromSet(ctx context.Context, set types.Set) ([]int, diag.Diagnostics) {
 
 func stringifyID(value int64) types.String {
 	return types.StringValue(fmt.Sprintf("%d", value))
-}
-
-// fetchConfigBackup downloads and decodes the binary config backup used to
-// rebind Read() paths to the empirically verified cfg snapshot. Download or
-// decode failures surface as errors; callers must not silently fall back.
-func fetchConfigBackup(ctx context.Context, cli client.Client, diags *diag.Diagnostics) (parser.Config, bool) {
-	cfg, err := cli.GetConfigBackup(ctx)
-	if err != nil {
-		diags.AddError("Unable to read config backup", err.Error())
-		return parser.Config{}, false
-	}
-	return cfg, true
 }
 
 func parseImportID(id string, attribute string, diags *diag.Diagnostics) (int64, bool) {

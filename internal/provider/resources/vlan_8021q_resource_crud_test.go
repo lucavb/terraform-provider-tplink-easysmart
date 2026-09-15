@@ -140,11 +140,18 @@ func configuredVLANResource(t *testing.T, providerData *providerdata.Data) *vlan
 func TestVLANReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().
-		WithVLAN(42, "office", []int{2, 3}, []int{4}).
-		Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for VLAN 42.
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetVLANTable(model.VLANTable{
+		VLANs: []model.VLAN{{
+			ID:            42,
+			Name:          "office",
+			TaggedPorts:   []int{2, 3},
+			UntaggedPorts: []int{4},
+		}},
+	})
 
 	vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
 
@@ -190,7 +197,7 @@ func TestVLANReadFailedConfigBackupKeepsStateAndAddsDiagnostic(t *testing.T) {
 	ctx := context.Background()
 
 	fake := fakeclient.New()
-	fake.FailGetConfigBackup(errors.New("switch unreachable"))
+	fake.FailSnapshot(errors.New("switch unreachable"))
 
 	vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
 

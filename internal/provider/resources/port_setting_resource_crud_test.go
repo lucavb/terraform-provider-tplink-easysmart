@@ -22,12 +22,13 @@ import (
 func TestPortSettingReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().
-		WithPort(3, false, false).
-		WithSpdCfg(3, 5).
-		Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for port 3 (speed from
+	// the cfg capability decode, flow-control off, port administratively
+	// down).
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetPorts([]model.Port{{ID: 3, Enabled: false, SpeedConfig: 5, FlowControlConfig: 0}})
 
 	settingResource := &portSettingResource{}
 	configureTestResource(t, settingResource, fake)
@@ -59,10 +60,10 @@ func TestPortSettingReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("flow_control_config = %d, want drifted 0 from cfg port state", got)
 	}
 
-	// Failure path: surface the backup error, keep state untouched.
+	// Failure path: surface the snapshot error, keep state untouched.
 	failingResource := &portSettingResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	failureResponse := &resource.ReadResponse{State: stale}

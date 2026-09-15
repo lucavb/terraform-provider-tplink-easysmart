@@ -4,8 +4,8 @@
 // conveniences:
 //
 //   - Canned reads: every Get method returns a test-set value; unset reads
-//     return zero values. GetConfigBackup serves a test-set parser.Config,
-//     which reads can be built declaratively with ConfigBuilder.
+//     return zero values. Snapshot returns a state.Reader serving the SAME
+//     canned model values, so drift readers see one consistent fake world.
 //   - Recorded calls: every method call is recorded in order with its
 //     method name and arguments (see Call). Recording is concurrency-safe.
 //   - Knobs: per-method error injection for the hot spots, plus a write
@@ -20,15 +20,13 @@ package fakeclient
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/model"
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/normalize"
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/parser"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 // Compile-time proof that the fake implements the full production seam.
@@ -37,7 +35,7 @@ var _ client.Client = (*Client)(nil)
 // Recorded method names. They match the interface method names.
 const (
 	MethodAuthenticate             = "Authenticate"
-	MethodGetConfigBackup          = "GetConfigBackup"
+	MethodSnapshot                 = "Snapshot"
 	MethodGetSystemInfo            = "GetSystemInfo"
 	MethodGetPorts                 = "GetPorts"
 	MethodGetManagementIP          = "GetManagementIP"
@@ -94,7 +92,6 @@ type Client struct {
 	errs  map[string]error
 
 	// canned read values, guarded by mu
-	configBackup          parser.Config
 	systemInfo            model.SystemInfo
 	ports                 []model.Port
 	managementIP          model.ManagementIP
@@ -129,8 +126,9 @@ func (c *Client) FailAuthenticate(err error) { c.failMethod(MethodAuthenticate, 
 // FailGetVLANs makes GetVLANs return err.
 func (c *Client) FailGetVLANs(err error) { c.failMethod(MethodGetVLANs, err) }
 
-// FailGetConfigBackup makes GetConfigBackup return err.
-func (c *Client) FailGetConfigBackup(err error) { c.failMethod(MethodGetConfigBackup, err) }
+// FailSnapshot makes Snapshot return err so drift readers can test the
+// Snapshot-failure path.
+func (c *Client) FailSnapshot(err error) { c.failMethod(MethodSnapshot, err) }
 
 // FailUpsertVLAN makes UpsertVLAN return err, after the call is recorded.
 func (c *Client) FailUpsertVLAN(err error) { c.failMethod(MethodUpsertVLAN, err) }
@@ -220,13 +218,6 @@ func (c *Client) writeGate() {
 
 // ---- canned-value setters -------------------------------------------------
 
-// SetConfigBackup sets the parser.Config GetConfigBackup serves.
-func (c *Client) SetConfigBackup(cfg parser.Config) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.configBackup = cfg
-}
-
 // SetSystemInfo sets the canned GetSystemInfo result.
 func (c *Client) SetSystemInfo(v model.SystemInfo) {
 	c.mu.Lock()
@@ -306,14 +297,17 @@ func (c *Client) SetPortStormControls(v []model.PortStormControl) {
 
 // ---- reads -----------------------------------------------------------------
 
-func (c *Client) GetConfigBackup(_ context.Context) (parser.Config, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.calls = append(c.calls, Call{Method: MethodGetConfigBackup})
-	if err := c.errs[MethodGetConfigBackup]; err != nil {
-		return parser.Config{}, err
+// Snapshot implements the drift-read source of client.Client: it returns a
+// state.Reader serving the SAME canned model values (SetVLANTable,
+// SetPVIDs, ...). The Snapshot call itself is recorded; the reads through
+// the returned reader are the canned getters' siblings and are not re-
+// recorded outside the Snapshot entry point.
+func (c *Client) Snapshot(_ context.Context) (state.Reader, error) {
+	c.record(MethodSnapshot)
+	if err := c.injectedError(MethodSnapshot); err != nil {
+		return nil, err
 	}
-	return c.configBackup, nil
+	return &cannedReader{client: c}, nil
 }
 
 func (c *Client) Authenticate(ctx context.Context) error {
@@ -503,93 +497,4 @@ func (c *Client) SetPortStormControl(_ context.Context, portID int, enabled bool
 	c.record(MethodSetPortStormControl, portID, enabled, rateKbps, stormTypes)
 	c.writeGate()
 	return c.injectedError(MethodSetPortStormControl)
-}
-
-// ---- ConfigBuilder -----------------------------------------------------------
-
-// ConfigBuilder declaratively assembles a parser.Config like a real parsed
-// config backup. Per parser.VLANEntry, port bitmasks are bitmaps with bit k
-// (0-based) = UI port k+1, so only ports 1-8 are supported.
-type ConfigBuilder struct {
-	cfg parser.Config
-}
-
-// NewConfigBuilder returns an empty parser.Config under construction.
-func NewConfigBuilder() *ConfigBuilder {
-	return &ConfigBuilder{}
-}
-
-// WithVLAN appends one 802.1Q VLAN entry: member mask covers tagged and
-// untagged ports, tag mask covers only the tagged ports. Port numbers are
-// 1-based UI ports.
-func (b *ConfigBuilder) WithVLAN(vid int, name string, tagged []int, untagged []int) *ConfigBuilder {
-	member := make([]int, 0, len(tagged)+len(untagged))
-	member = append(member, tagged...)
-	member = append(member, untagged...)
-
-	b.cfg.VLANs = append(b.cfg.VLANs, parser.VLANEntry{
-		ID:         vid,
-		Name:       name,
-		MemberMask: uint8(normalize.EncodePortBitmask(member)),
-		TagMask:    uint8(normalize.EncodePortBitmask(tagged)),
-	})
-	return b
-}
-
-// Build returns the assembled parser.Config.
-func (b *ConfigBuilder) Build() parser.Config {
-	return b.cfg
-}
-
-// portIndex validates a 1-based UI port number and returns its 0-based index.
-func (b *ConfigBuilder) portIndex(port int) int {
-	if port < 1 || port > len(b.cfg.Ports) {
-		panic(fmt.Sprintf("ConfigBuilder: port %d out of the 1-%d UI port range", port, len(b.cfg.Ports)))
-	}
-	return port - 1
-}
-
-// WithPort sets a UI port's enabled state and flow-control flag (sal_port).
-func (b *ConfigBuilder) WithPort(port int, enabled, flowControl bool) *ConfigBuilder {
-	b.cfg.Ports[b.portIndex(port)] = parser.PortConfig{Enabled: enabled, FlowControl: flowControl}
-	return b
-}
-
-// WithPVID sets UI port's PVID (diff-confirmed PVID table).
-func (b *ConfigBuilder) WithPVID(port int, pvid int) *ConfigBuilder {
-	b.cfg.PVIDs[b.portIndex(port)] = pvid
-	return b
-}
-
-// WithSpdCfg sets UI port's speed configuration enum (UI values 0-6).
-func (b *ConfigBuilder) WithSpdCfg(port int, speed int) *ConfigBuilder {
-	b.cfg.SpdCfg[b.portIndex(port)] = speed
-	return b
-}
-
-// WithPortPriority sets UI port's sal_qos port-based priority. A zero value
-// means unknown/undecodable, exactly like a real parse.
-func (b *ConfigBuilder) WithPortPriority(port int, priority int) *ConfigBuilder {
-	b.cfg.PortPriorities[b.portIndex(port)] = priority
-	return b
-}
-
-// WithBandwidthRate sets UI port's sal_rate bandwidth limits in Kbps;
-// 0 means unlimited, matching the decoded-domain values.
-func (b *ConfigBuilder) WithBandwidthRate(port int, ingressKbps, egressKbps int) *ConfigBuilder {
-	b.cfg.BandwidthRates[b.portIndex(port)] = parser.BandwidthRate{IngressKbps: ingressKbps, EgressKbps: egressKbps}
-	return b
-}
-
-// WithQoSMode sets the switch-wide QoS mode (UI enum 0-2).
-func (b *ConfigBuilder) WithQoSMode(mode int) *ConfigBuilder {
-	b.cfg.QosMode = mode
-	return b
-}
-
-// WithIGMP sets the IGMP snooping state and report-message suppression bytes.
-func (b *ConfigBuilder) WithIGMP(enabled, suppression bool) *ConfigBuilder {
-	b.cfg.IGMPEnabled = enabled
-	b.cfg.IGMPSuppression = suppression
-	return b
 }

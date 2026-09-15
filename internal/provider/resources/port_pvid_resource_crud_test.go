@@ -20,9 +20,11 @@ import (
 func TestPortPVIDReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().WithPVID(3, 10).Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for port 3.
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
 
 	pvidResource := &portPVIDResource{}
 	configureTestResource(t, pvidResource, fake)
@@ -52,10 +54,10 @@ func TestPortPVIDReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("port_id = %d, want 3", got)
 	}
 
-	// Failure path: the backup error must surface and not overwrite state.
+	// Failure path: the snapshot error must surface and not overwrite state.
 	failingResource := &portPVIDResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	failureResponse := &resource.ReadResponse{State: stale}

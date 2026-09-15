@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 const igmpSnoopingID = "igmp_snooping"
@@ -79,15 +80,23 @@ func (r *igmpSnoopingResource) Create(ctx context.Context, req resource.CreateRe
 }
 
 func (r *igmpSnoopingResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
-	// Bytes 0x83e (state) and 0x83f (suppression) are live-poke-proven in
-	// both directions, so Read uses the binary config backup. The .htm
-	// helper readIGMPSnooping remains the post-apply refresh path.
-	state, ok := r.readIGMPSnoopingFromConfig(ctx, &resp.Diagnostics)
+	// Drift read policy (ADR-0001): the IGMP state (0x83e) and report
+	// suppression (0x83f) bytes are live-poke-proven in both directions, so
+	// Read serves from the verified config-backup snapshot via the unified
+	// read seam (Snapshot → state.Reader). Errors surface as diagnostics;
+	// never silently fall back to the live pages.
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, ok := r.readIGMPSnooping(ctx, reader, &resp.Diagnostics)
 	if !ok {
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 }
 
 func (r *igmpSnoopingResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -132,12 +141,18 @@ func (r *igmpSnoopingResource) apply(ctx context.Context, plan igmpSnoopingResou
 		return igmpSnoopingResourceModel{}, false
 	}
 
-	state, ok := r.readIGMPSnooping(ctx, diags)
+	state, ok := r.readIGMPSnooping(ctx, r.client, diags)
 	return state, ok
 }
 
-func (r *igmpSnoopingResource) readIGMPSnooping(ctx context.Context, diags *diag.Diagnostics) (igmpSnoopingResourceModel, bool) {
-	state, err := r.client.GetIGMPSnooping(ctx)
+// readIGMPSnooping refreshes the IGMP snooping settings from a state.Reader:
+// from the snapshot on the drift path (Read), and from the live IGMP page on
+// the post-apply refresh path (apply passes the client itself, which
+// satisfies state.Reader via the embedded seam). The mapper consumes only
+// Enabled/ReportMessageSuppression; the Groups payload is not served by the
+// snapshot. NotFound semantics do not apply: the settings are singleton.
+func (r *igmpSnoopingResource) readIGMPSnooping(ctx context.Context, reader state.Reader, diags *diag.Diagnostics) (igmpSnoopingResourceModel, bool) {
+	state, err := reader.GetIGMPSnooping(ctx)
 	if err != nil {
 		diags.AddError("Unable to read IGMP snooping settings", err.Error())
 		return igmpSnoopingResourceModel{}, false
@@ -147,23 +162,5 @@ func (r *igmpSnoopingResource) readIGMPSnooping(ctx context.Context, diags *diag
 		ID:                       types.StringValue(igmpSnoopingID),
 		Enabled:                  types.BoolValue(state.Enabled),
 		ReportMessageSuppression: types.BoolValue(state.ReportMessageSuppression),
-	}, true
-}
-
-// readIGMPSnoopingFromConfig refreshes the IGMP snooping state and report
-// message suppression from the binary config backup: 0x83e = state,
-// 0x83f = suppression, both live-poke-proven. The schema only exposes these
-// two fields, so nothing needs the .htm payload here. The .htm helper
-// readIGMPSnooping remains the post-apply refresh path.
-func (r *igmpSnoopingResource) readIGMPSnoopingFromConfig(ctx context.Context, diags *diag.Diagnostics) (igmpSnoopingResourceModel, bool) {
-	cfg, ok := fetchConfigBackup(ctx, r.client, diags)
-	if !ok {
-		return igmpSnoopingResourceModel{}, false
-	}
-
-	return igmpSnoopingResourceModel{
-		ID:                       types.StringValue(igmpSnoopingID),
-		Enabled:                  types.BoolValue(cfg.IGMPEnabled),
-		ReportMessageSuppression: types.BoolValue(cfg.IGMPSuppression),
 	}, true
 }

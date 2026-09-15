@@ -21,9 +21,12 @@ import (
 func TestQoSModeReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().WithQoSMode(2).Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for the DSCP/802.1P
+	// mode capture.
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetQoSMode(model.QoSMode{ID: "qos", Mode: 2})
 
 	modeResource := &qosModeResource{}
 	configureTestResource(t, modeResource, fake)
@@ -44,10 +47,10 @@ func TestQoSModeReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("mode = %q, want drifted %q from cfg.QosMode = 2", got, "dscp_dot1p_based")
 	}
 
-	// Failure path: surface the backup error, keep state untouched.
+	// Failure path: surface the snapshot error, keep state untouched.
 	failingResource := &qosModeResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	blank := crudNullState(t, modeResource)

@@ -3,6 +3,7 @@ package fakeclient
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -14,36 +15,6 @@ import (
 // Compile-time self-check: the fake itself must satisfy the production seam.
 var _ client.Client = (*Client)(nil)
 
-func TestConfigBuilderMapsPortMasksLikeParsedBackup(t *testing.T) {
-	cfg := NewConfigBuilder().
-		WithVLAN(42, "office", []int{2, 3}, []int{4}).
-		WithVLAN(20, "servers", []int{}, []int{1}).
-		Build()
-
-	if len(cfg.VLANs) != 2 {
-		t.Fatalf("len(cfg.VLANs) = %d, want 2: %+v", len(cfg.VLANs), cfg.VLANs)
-	}
-
-	first := cfg.VLANs[0]
-	if first.ID != 42 || first.Name != "office" {
-		t.Fatalf("first entry = %+v, want VLAN 42 office", first)
-	}
-	if got, want := first.Tagged(), []int{2, 3}; !equalInts(got, want) {
-		t.Errorf("first.Tagged() = %v, want %v", got, want)
-	}
-	if got, want := first.Untagged(), []int{4}; !equalInts(got, want) {
-		t.Errorf("first.Untagged() = %v, want %v", got, want)
-	}
-
-	second := cfg.VLANs[1]
-	if got, want := second.Tagged(), []int{}; !equalInts(got, want) {
-		t.Errorf("second.Tagged() = %v, want %v (non-nil empty)", got, want)
-	}
-	if got, want := second.Untagged(), []int{1}; !equalInts(got, want) {
-		t.Errorf("second.Untagged() = %v, want %v", got, want)
-	}
-}
-
 func TestRecordsCallsInOrder(t *testing.T) {
 	fake := New()
 	ctx := context.Background()
@@ -51,8 +22,12 @@ func TestRecordsCallsInOrder(t *testing.T) {
 	if err := fake.Authenticate(ctx); err != nil {
 		t.Fatalf("Authenticate() error = %v", err)
 	}
-	if _, err := fake.GetConfigBackup(ctx); err != nil {
-		t.Fatalf("GetConfigBackup() error = %v", err)
+	reader, err := fake.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if reader == nil {
+		t.Fatal("Snapshot() reader = nil, want a reader over the canned values")
 	}
 	if err := fake.UpsertVLAN(ctx, 10, "ten", []int{2}, []int{3}); err != nil {
 		t.Fatalf("UpsertVLAN() error = %v", err)
@@ -63,11 +38,11 @@ func TestRecordsCallsInOrder(t *testing.T) {
 		t.Fatalf("len(Calls()) = %d, want 3: %+v", len(calls), calls)
 	}
 	if calls[0].Method != MethodAuthenticate ||
-		calls[1].Method != MethodGetConfigBackup ||
+		calls[1].Method != MethodSnapshot ||
 		calls[2].Method != MethodUpsertVLAN {
 		t.Fatalf("call order = %s,%s,%s, want %s,%s,%s",
 			calls[0].Method, calls[1].Method, calls[2].Method,
-			MethodAuthenticate, MethodGetConfigBackup, MethodUpsertVLAN)
+			MethodAuthenticate, MethodSnapshot, MethodUpsertVLAN)
 	}
 
 	write := calls[2]
@@ -82,7 +57,7 @@ func TestRecordsCallsInOrder(t *testing.T) {
 	}
 
 	if got := len(fake.Writes()); got != 1 {
-		t.Errorf("len(Writes()) = %d, want 1 (only GetConfigBackup is a read)", got)
+		t.Errorf("len(Writes()) = %d, want 1: Authenticate and Snapshot are reads", got)
 	}
 }
 
@@ -140,9 +115,9 @@ func TestErrorInjection(t *testing.T) {
 		t.Errorf("len(Writes()) = %d, want 2", got)
 	}
 
-	fake.FailGetConfigBackup(injected)
-	if _, err := fake.GetConfigBackup(context.Background()); !errors.Is(err, injected) {
-		t.Errorf("GetConfigBackup() error = %v, want %v", err, injected)
+	fake.FailSnapshot(injected)
+	if _, err := fake.Snapshot(context.Background()); !errors.Is(err, injected) {
+		t.Errorf("Snapshot() error = %v, want %v", err, injected)
 	}
 }
 
@@ -171,18 +146,7 @@ func TestCannedSettersAreServedBack(t *testing.T) {
 	fake := New()
 	ctx := context.Background()
 
-	backup := NewConfigBuilder().WithVLAN(7, "guest", nil, []int{1}).Build()
-	fake.SetConfigBackup(backup)
-
 	fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 7, Name: "guest"}}})
-
-	gotBackup, err := fake.GetConfigBackup(ctx)
-	if err != nil {
-		t.Fatalf("GetConfigBackup() error = %v", err)
-	}
-	if len(gotBackup.VLANs) != 1 || gotBackup.VLANs[0].ID != 7 {
-		t.Errorf("GetConfigBackup() = %+v, want canned backup with VLAN 7", gotBackup)
-	}
 
 	table, err := fake.GetVLANs(ctx)
 	if err != nil {
@@ -190,6 +154,19 @@ func TestCannedSettersAreServedBack(t *testing.T) {
 	}
 	if len(table.VLANs) != 1 || table.VLANs[0].ID != 7 {
 		t.Errorf("GetVLANs() = %+v, want canned table with VLAN 7", table)
+	}
+
+	// The Snapshot reader must serve the SAME canned world.
+	reader, err := fake.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	snapshotted, err := reader.GetVLANs(ctx)
+	if err != nil {
+		t.Fatalf("reader.GetVLANs() error = %v", err)
+	}
+	if !reflect.DeepEqual(snapshotted, table) {
+		t.Errorf("Snapshot reader GetVLANs() = %+v, want the same canned table %+v", snapshotted, table)
 	}
 }
 

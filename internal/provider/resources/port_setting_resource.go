@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -86,13 +87,23 @@ func (r *portSettingResource) Create(ctx context.Context, req resource.CreateReq
 }
 
 func (r *portSettingResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state portSettingResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	// Drift read policy (ADR-0001): serve from the verified config-backup
+	// snapshot via the unified read seam (Snapshot → state.Reader); the
+	// speed-0 hybrid fallback lives inside the snapshot adapter. Errors
+	// surface as diagnostics; never silently fall back to the live pages.
+	var current portSettingResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	refreshed, found, diags := r.readPortFromConfig(ctx, state.PortID.ValueInt64())
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, found, diags := r.readPort(ctx, reader, current.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -170,7 +181,9 @@ func (r *portSettingResource) apply(ctx context.Context, prior portSettingResour
 		return portSettingResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readPort(ctx, portID)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found, refreshDiags := r.readPort(ctx, r.client, portID)
 	diags.Append(refreshDiags...)
 	if diags.HasError() {
 		return portSettingResourceModel{}, false
@@ -183,60 +196,17 @@ func (r *portSettingResource) apply(ctx context.Context, prior portSettingResour
 	return refreshed, true
 }
 
-// readPortFromConfig refreshes one port's settings from the binary config
-// backup: enabled and flow control are cfg-verified, speed comes from the
-// cfg capability decode with a per-field .htm fallback for the unobserved
-// decode value 0. The .htm helper readPort remains the post-apply refresh
-// path.
-func (r *portSettingResource) readPortFromConfig(ctx context.Context, portID int64) (portSettingResourceModel, bool, diag.Diagnostics) {
+// readPort refreshes one port from a state.Reader, which the seam serves
+// PARTIALLY: Enabled, SpeedConfig (with the snapshot adapter's speed-0
+// fallback when reading the backup), and FlowControlConfig. The live path
+// (post-apply refresh) carries SpeedActual/FlowControlActual/TrunkMember,
+// but the mapper must not read fields the snapshot does not serve, so those
+// are deliberately not consumed here. Found/not-found semantics are
+// identical on both paths.
+func (r *portSettingResource) readPort(ctx context.Context, reader state.Reader, portID int64) (portSettingResourceModel, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
-	if !ok {
-		return portSettingResourceModel{}, false, diags
-	}
-
-	if portID < 1 || portID > int64(len(cfg.Ports)) {
-		return portSettingResourceModel{}, false, diags
-	}
-
-	port := cfg.Ports[portID-1]
-
-	speed := cfg.SpdCfg[portID-1]
-	if speed == 0 {
-		// Unobserved capability state (decode 0): fall back to the .htm
-		// page model for the speed field only.
-		ports, err := r.client.GetPorts(ctx)
-		if err != nil {
-			diags.AddError("Unable to read ports for speed fallback", err.Error())
-			return portSettingResourceModel{}, false, diags
-		}
-		for _, candidate := range ports {
-			if int64(candidate.ID) == portID {
-				speed = candidate.SpeedConfig
-				break
-			}
-		}
-	}
-
-	flowControl := 0
-	if port.FlowControl {
-		flowControl = 1
-	}
-
-	return portSettingResourceModel{
-		ID:                stringifyID(portID),
-		PortID:            types.Int64Value(portID),
-		Enabled:           types.BoolValue(port.Enabled),
-		SpeedConfig:       types.Int64Value(int64(speed)),
-		FlowControlConfig: types.Int64Value(int64(flowControl)),
-	}, true, diags
-}
-
-func (r *portSettingResource) readPort(ctx context.Context, portID int64) (portSettingResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	ports, err := r.client.GetPorts(ctx)
+	ports, err := reader.GetPorts(ctx)
 	if err != nil {
 		diags.AddError("Unable to read ports", err.Error())
 		return portSettingResourceModel{}, false, diags

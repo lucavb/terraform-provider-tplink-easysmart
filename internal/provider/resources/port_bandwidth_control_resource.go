@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -82,13 +83,22 @@ func (r *portBandwidthControlResource) Create(ctx context.Context, req resource.
 }
 
 func (r *portBandwidthControlResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state portBandwidthControlResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	// Drift read policy (ADR-0001): serve from the verified config-backup
+	// snapshot via the unified read seam (Snapshot → state.Reader). Errors
+	// surface as diagnostics; never silently fall back to the live pages.
+	var current portBandwidthControlResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	refreshed, found, diags := r.readBandwidthControlFromConfig(ctx, state.PortID.ValueInt64())
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, found, diags := r.readBandwidthControl(ctx, reader, current.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -162,7 +172,9 @@ func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandw
 		return portBandwidthControlResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readBandwidthControl(ctx, portID)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found, refreshDiags := r.readBandwidthControl(ctx, r.client, portID)
 	diags.Append(refreshDiags...)
 	if diags.HasError() {
 		return portBandwidthControlResourceModel{}, false
@@ -175,36 +187,17 @@ func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandw
 	return refreshed, true
 }
 
-// readBandwidthControlFromConfig refreshes one port's bandwidth rates from
-// the binary config backup (ingress/egress tables bcInfo-verified; 0 = the
-// same unlimited representation the .htm path produced). The .htm helper
-// readBandwidthControl remains the post-apply refresh path.
-func (r *portBandwidthControlResource) readBandwidthControlFromConfig(ctx context.Context, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
+// readBandwidthControl refreshes one port's rates from a state.Reader: from
+// the snapshot on the drift path (Read), and from the live
+// QosBandWidthControlRpm page on the post-apply refresh path (apply passes
+// the client itself, which satisfies state.Reader via the embedded seam).
+// The mapper consumes only PortID/IngressRateKbps/EgressRateKbps;
+// TrunkGroup is not served by the snapshot. Found/not-found semantics are
+// identical on both paths.
+func (r *portBandwidthControlResource) readBandwidthControl(ctx context.Context, reader state.Reader, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
-	if !ok {
-		return portBandwidthControlResourceModel{}, false, diags
-	}
-
-	if portID < 1 || portID > int64(len(cfg.BandwidthRates)) {
-		return portBandwidthControlResourceModel{}, false, diags
-	}
-
-	rate := cfg.BandwidthRates[portID-1]
-
-	return portBandwidthControlResourceModel{
-		ID:              stringifyID(portID),
-		PortID:          types.Int64Value(portID),
-		IngressRateKbps: types.Int64Value(int64(rate.IngressKbps)),
-		EgressRateKbps:  types.Int64Value(int64(rate.EgressKbps)),
-	}, true, diags
-}
-
-func (r *portBandwidthControlResource) readBandwidthControl(ctx context.Context, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	entries, err := r.client.GetPortBandwidthControls(ctx)
+	entries, err := reader.GetPortBandwidthControls(ctx)
 	if err != nil {
 		diags.AddError("Unable to read bandwidth control settings", err.Error())
 		return portBandwidthControlResourceModel{}, false, diags

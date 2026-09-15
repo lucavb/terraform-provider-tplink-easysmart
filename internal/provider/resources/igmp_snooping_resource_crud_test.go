@@ -22,9 +22,12 @@ import (
 func TestIGMPSnoopingReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().WithIGMP(true, false).Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for the IGMP toggle
+	// bytes (state on, suppression off).
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetIGMPSnooping(model.IGMPSnooping{ID: "igmp_snooping", Enabled: true, ReportMessageSuppression: false})
 
 	igmpResource := &igmpSnoopingResource{}
 	configureTestResource(t, igmpResource, fake)
@@ -49,10 +52,10 @@ func TestIGMPSnoopingReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("report_message_suppression = true, want drifted false from cfg.IGMPSuppression")
 	}
 
-	// Failure path: surface the backup error, keep state untouched.
+	// Failure path: surface the snapshot error, keep state untouched.
 	failingResource := &igmpSnoopingResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	blank := crudNullState(t, igmpResource)

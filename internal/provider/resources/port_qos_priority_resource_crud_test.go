@@ -21,9 +21,11 @@ import (
 func TestPortQoSPriorityReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().WithPortPriority(4, 3).Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for port 4.
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetPortQoSPriorities([]model.PortQoSPriority{{PortID: 4, Priority: 3}})
 
 	priorityResource := &portQoSPriorityResource{}
 	configureTestResource(t, priorityResource, fake)
@@ -50,10 +52,10 @@ func TestPortQoSPriorityReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("id = %q, want 4", got)
 	}
 
-	// Failure path: surface the backup error, keep state untouched.
+	// Failure path: surface the snapshot error, keep state untouched.
 	failingResource := &portQoSPriorityResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	failureResponse := &resource.ReadResponse{State: stale}

@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -72,15 +73,23 @@ func (r *qosModeResource) Create(ctx context.Context, req resource.CreateRequest
 }
 
 func (r *qosModeResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
-	// The qosMode byte @0x847 is live-poke-proven for all three UI modes, so
-	// Read uses the binary config backup. The .htm helper readQoSMode remains
-	// the post-apply refresh path (no flash-commit timing assumption).
-	state, ok := r.readQoSModeFromConfig(ctx, &resp.Diagnostics)
+	// Drift read policy (ADR-0001): the qosMode byte (@0x847, mode =
+	// 6 − byte) is live-poke-proven for all three UI modes, so Read serves
+	// from the verified config-backup snapshot via the unified read seam
+	// (Snapshot → state.Reader). Errors surface as diagnostics; never
+	// silently fall back to the live pages.
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, ok := r.readQoSMode(ctx, reader, &resp.Diagnostics)
 	if !ok {
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 }
 
 func (r *qosModeResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -135,12 +144,18 @@ func (r *qosModeResource) apply(ctx context.Context, plan qosModeResourceModel, 
 		return qosModeResourceModel{}, false
 	}
 
-	state, refreshed := r.readQoSMode(ctx, diags)
+	state, refreshed := r.readQoSMode(ctx, r.client, diags)
 	return state, refreshed
 }
 
-func (r *qosModeResource) readQoSMode(ctx context.Context, diags *diag.Diagnostics) (qosModeResourceModel, bool) {
-	mode, err := r.client.GetQoSMode(ctx)
+// readQoSMode refreshes the QoS mode from a state.Reader: from the snapshot
+// on the drift path (Read), and from the live QoS page on the post-apply
+// refresh path (apply passes the client itself, which satisfies
+// state.Reader via the embedded seam). The mapper consumes only Mode; the
+// singleton lookup by qosModeName is identical on both paths (unknown
+// values error, no silent fallback).
+func (r *qosModeResource) readQoSMode(ctx context.Context, reader state.Reader, diags *diag.Diagnostics) (qosModeResourceModel, bool) {
+	mode, err := reader.GetQoSMode(ctx)
 	if err != nil {
 		diags.AddError("Unable to read QoS mode", err.Error())
 		return qosModeResourceModel{}, false
@@ -149,27 +164,6 @@ func (r *qosModeResource) readQoSMode(ctx context.Context, diags *diag.Diagnosti
 	modeName, ok := qosModeName(mode.Mode)
 	if !ok {
 		diags.AddError("Unsupported QoS mode", fmt.Sprintf("Observed unsupported QoS mode value %d.", mode.Mode))
-		return qosModeResourceModel{}, false
-	}
-
-	return qosModeResourceModel{
-		ID:   types.StringValue(qosModeID),
-		Mode: types.StringValue(modeName),
-	}, true
-}
-
-// readQoSModeFromConfig refreshes the QoS mode from the binary config
-// backup: qosMode = 6 − byte@0x847, live-poke-proven for all three UI modes.
-// The .htm helper readQoSMode remains the post-apply refresh path.
-func (r *qosModeResource) readQoSModeFromConfig(ctx context.Context, diags *diag.Diagnostics) (qosModeResourceModel, bool) {
-	cfg, ok := fetchConfigBackup(ctx, r.client, diags)
-	if !ok {
-		return qosModeResourceModel{}, false
-	}
-
-	modeName, ok := qosModeName(cfg.QosMode)
-	if !ok {
-		diags.AddError("Unsupported QoS mode", fmt.Sprintf("Observed unsupported QoS mode value %d.", cfg.QosMode))
 		return qosModeResourceModel{}, false
 	}
 

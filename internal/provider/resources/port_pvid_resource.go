@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -77,13 +78,22 @@ func (r *portPVIDResource) Create(ctx context.Context, req resource.CreateReques
 }
 
 func (r *portPVIDResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state portPVIDResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	// Drift read policy (ADR-0001): serve from the verified config-backup
+	// snapshot via the unified read seam (Snapshot → state.Reader). Errors
+	// surface as diagnostics; never silently fall back to the live pages.
+	var current portPVIDResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	refreshed, found, diags := r.readPortPVIDFromConfig(ctx, state.PortID.ValueInt64())
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, found, diags := r.readPortPVID(ctx, reader, current.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -169,7 +179,9 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 		return portPVIDResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readPortPVID(ctx, portID)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found, refreshDiags := r.readPortPVID(ctx, r.client, portID)
 	diags.Append(refreshDiags...)
 	if diags.HasError() {
 		return portPVIDResourceModel{}, false
@@ -182,32 +194,15 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 	return refreshed, true
 }
 
-// readPortPVIDFromConfig refreshes one port's PVID from the binary config
-// backup, whose PVID table is diff-confirmed. The .htm helper readPortPVID
-// remains the post-apply refresh path.
-func (r *portPVIDResource) readPortPVIDFromConfig(ctx context.Context, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {
+// readPortPVID refreshes one port's PVID from a state.Reader: from the
+// snapshot on the drift path (Read), and from the live PVID page on the
+// post-apply refresh path (apply passes the client itself, which satisfies
+// state.Reader via the embedded seam). Found/not-found semantics are
+// identical on both paths.
+func (r *portPVIDResource) readPortPVID(ctx context.Context, reader state.Reader, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
-	if !ok {
-		return portPVIDResourceModel{}, false, diags
-	}
-
-	if portID < 1 || portID > int64(len(cfg.PVIDs)) {
-		return portPVIDResourceModel{}, false, diags
-	}
-
-	return portPVIDResourceModel{
-		ID:     stringifyID(portID),
-		PortID: types.Int64Value(portID),
-		PVID:   types.Int64Value(int64(cfg.PVIDs[portID-1])),
-	}, true, diags
-}
-
-func (r *portPVIDResource) readPortPVID(ctx context.Context, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	pvids, err := r.client.GetPVIDs(ctx)
+	pvids, err := reader.GetPVIDs(ctx)
 	if err != nil {
 		diags.AddError("Unable to read port PVIDs", err.Error())
 		return portPVIDResourceModel{}, false, diags

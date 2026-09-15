@@ -21,9 +21,15 @@ import (
 func TestPortBandwidthControlReadMapsConfigBackupToState(t *testing.T) {
 	ctx := context.Background()
 
-	backup := fakeclient.NewConfigBuilder().WithBandwidthRate(2, 1024, 1984).Build()
+	// The drift read now serves from the unified read seam: the fake's
+	// Snapshot returns a reader over the same canned models, which here
+	// mirror exactly what a parsed backup contains for port 2.
 	fake := fakeclient.New()
-	fake.SetConfigBackup(backup)
+	fake.SetPortBandwidthControls([]model.PortBandwidthControl{{
+		PortID:          2,
+		IngressRateKbps: 1024,
+		EgressRateKbps:  1984,
+	}})
 
 	bandwidthResource := &portBandwidthControlResource{}
 	configureTestResource(t, bandwidthResource, fake)
@@ -54,10 +60,10 @@ func TestPortBandwidthControlReadMapsConfigBackupToState(t *testing.T) {
 		t.Errorf("id = %q, want 2", got)
 	}
 
-	// Failure path: surface the backup error, keep state untouched.
+	// Failure path: surface the snapshot error, keep state untouched.
 	failingResource := &portBandwidthControlResource{}
 	failingFake := fakeclient.New()
-	failingFake.FailGetConfigBackup(errors.New("switch unreachable"))
+	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
 
 	failureResponse := &resource.ReadResponse{State: stale}

@@ -17,6 +17,7 @@ import (
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/normalize"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/parser"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/session"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 type Client struct {
@@ -24,6 +25,32 @@ type Client struct {
 	username   string
 	password   string
 	httpClient *http.Client
+}
+
+// The live Get* methods are the live half of the unified read seam; they
+// satisfy the state.Reader interface used for both post-apply refreshes
+// (via the client itself) and the per-field fallbacks of the snapshot
+// adapter.
+var _ state.Reader = (*Client)(nil)
+
+// Snapshot implements the drift-read source of the unified read seam: it
+// fetches the binary config backup once per Snapshot call, decodes it
+// eagerly, and returns a state.Reader over it with this live client as the
+// adapter's per-field fallback partner (ADR-0001). Raw fetch/decode errors
+// are returned unchanged so callers map them to diagnostics instead of
+// silently falling back.
+func (c *Client) Snapshot(ctx context.Context) (state.Reader, error) {
+	raw, err := c.FetchConfigBackup(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg, err := parser.ParseConfigBackup(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	return state.NewBackupReader(cfg, c), nil
 }
 
 func New(cfg client.Config) *Client {
@@ -343,26 +370,11 @@ func (c *Client) UpdatePortSettings(ctx context.Context, portID int, enabled *bo
 
 // FetchConfigBackup downloads the binary config backup
 // (GET /config_back.cgi?btnBackup=Backup+Config) using the existing session.
+// It is the raw transport used by Snapshot; a decoded Parser view belongs
+// to the state seam, not to the page-scraping client.
 func (c *Client) FetchConfigBackup(ctx context.Context) ([]byte, error) {
 	query := url.Values{"btnBackup": []string{"Backup Config"}}
 	return c.fetchProtectedRaw(ctx, "/config_back.cgi?"+query.Encode())
-}
-
-// GetConfigBackup downloads the binary config backup and decodes it into a
-// parser.Config. Download and decode failures are returned unchanged so
-// resource reads surface them instead of silently falling back.
-func (c *Client) GetConfigBackup(ctx context.Context) (parser.Config, error) {
-	raw, err := c.FetchConfigBackup(ctx)
-	if err != nil {
-		return parser.Config{}, err
-	}
-
-	cfg, err := parser.ParseConfigBackup(raw)
-	if err != nil {
-		return parser.Config{}, err
-	}
-
-	return cfg, nil
 }
 
 func (c *Client) fetchProtectedPage(ctx context.Context, path string) (string, error) {

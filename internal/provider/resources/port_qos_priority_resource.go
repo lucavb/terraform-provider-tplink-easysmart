@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
 var (
@@ -77,13 +78,23 @@ func (r *portQoSPriorityResource) Create(ctx context.Context, req resource.Creat
 }
 
 func (r *portQoSPriorityResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state portQoSPriorityResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	// Drift read policy (ADR-0001): serve from the verified config-backup
+	// snapshot via the unified read seam (Snapshot → state.Reader); the
+	// priority-0 hybrid fallback lives inside the snapshot adapter. Errors
+	// surface as diagnostics; never silently fall back to the live pages.
+	var current portQoSPriorityResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	refreshed, found, diags := r.readPriorityFromConfig(ctx, state.PortID.ValueInt64())
+	reader, err := r.client.Snapshot(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
+		return
+	}
+
+	refreshed, found, diags := r.readPriority(ctx, reader, current.PortID.ValueInt64())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -151,7 +162,9 @@ func (r *portQoSPriorityResource) apply(ctx context.Context, plan portQoSPriorit
 		return portQoSPriorityResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readPriority(ctx, portID)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found, refreshDiags := r.readPriority(ctx, r.client, portID)
 	diags.Append(refreshDiags...)
 	if diags.HasError() {
 		return portQoSPriorityResourceModel{}, false
@@ -164,50 +177,16 @@ func (r *portQoSPriorityResource) apply(ctx context.Context, plan portQoSPriorit
 	return refreshed, true
 }
 
-// readPriorityFromConfig refreshes one port's QoS priority from the binary
-// config backup (values 1-3 verified, 4 provisional). The undecodable value
-// 0 falls back to the .htm page model for this field only. The .htm helper
-// readPriority remains the post-apply refresh path.
-func (r *portQoSPriorityResource) readPriorityFromConfig(ctx context.Context, portID int64) (portQoSPriorityResourceModel, bool, diag.Diagnostics) {
+// readPriority refreshes one port's QoS priority from a state.Reader: from
+// the snapshot on the drift path (Read), and from the live QoS page on the
+// post-apply refresh path (apply passes the client itself, which satisfies
+// state.Reader via the embedded seam). The mapper consumes only
+// PortID/Priority; TrunkGroup is not served by the snapshot. Found/not-found
+// semantics are identical on both paths.
+func (r *portQoSPriorityResource) readPriority(ctx context.Context, reader state.Reader, portID int64) (portQoSPriorityResourceModel, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	cfg, ok := fetchConfigBackup(ctx, r.client, &diags)
-	if !ok {
-		return portQoSPriorityResourceModel{}, false, diags
-	}
-
-	if portID < 1 || portID > int64(len(cfg.PortPriorities)) {
-		return portQoSPriorityResourceModel{}, false, diags
-	}
-
-	priority := cfg.PortPriorities[portID-1]
-	if priority == 0 {
-		// Unknown/undecodable pri byte: fall back to the .htm page model
-		// for the priority field only.
-		priorities, err := r.client.GetPortQoSPriorities(ctx)
-		if err != nil {
-			diags.AddError("Unable to read port QoS priorities for priority fallback", err.Error())
-			return portQoSPriorityResourceModel{}, false, diags
-		}
-		for _, entry := range priorities {
-			if int64(entry.PortID) == portID {
-				priority = entry.Priority
-				break
-			}
-		}
-	}
-
-	return portQoSPriorityResourceModel{
-		ID:       stringifyID(portID),
-		PortID:   types.Int64Value(portID),
-		Priority: types.Int64Value(int64(priority)),
-	}, true, diags
-}
-
-func (r *portQoSPriorityResource) readPriority(ctx context.Context, portID int64) (portQoSPriorityResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	priorities, err := r.client.GetPortQoSPriorities(ctx)
+	priorities, err := reader.GetPortQoSPriorities(ctx)
 	if err != nil {
 		diags.AddError("Unable to read port QoS priorities", err.Error())
 		return portQoSPriorityResourceModel{}, false, diags
