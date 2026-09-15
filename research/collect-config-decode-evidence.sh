@@ -21,7 +21,8 @@ require_env TPLINK_EASYSMART_HOST
 
 BASE_URL="http://${TPLINK_EASYSMART_HOST%/}"
 TS="$(date +%Y%m%d-%H%M%S)"
-OUT_DIR="$PWD/config-decode-capture-${TS}"
+OUT_DIR="${TPLINK_EASYSMART_OUTPUT_DIR:-$PWD/research/wip/config-decode-capture-${TS}}"
+mkdir -p "$(dirname "$OUT_DIR")"
 mkdir -p "$OUT_DIR/bodies" "$OUT_DIR/meta"
 COOKIE_JAR="$OUT_DIR/cookies.txt"
 touch "$COOKIE_JAR"

@@ -174,7 +174,7 @@ func TestReadManagementIPAndVLANs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetManagementIP() error = %v", err)
 	}
-	if ipInfo.IP != "10.0.2.1" || ipInfo.VLAN != 1 {
+	if ipInfo.IP != "192.168.1.10" || ipInfo.VLAN != 1 {
 		t.Fatalf("unexpected management IP state = %+v", ipInfo)
 	}
 

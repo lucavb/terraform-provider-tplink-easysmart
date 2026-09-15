@@ -66,14 +66,14 @@ func TestBackupReaderMapsBaselineFixture(t *testing.T) {
 		}
 
 		router := table.VLANs[1]
-		if router.ID != 4094 || router.Name != "Router" {
-			t.Fatalf("VLAN[1] = %+v, want 4094/Router", router)
+		if router.ID != 4094 || router.Name != "Core01" {
+			t.Fatalf("VLAN[1] = %+v, want 4094/Core01", router)
 		}
 		if want := []int{1, 5, 7, 8}; !reflect.DeepEqual(router.TaggedPorts, want) {
-			t.Errorf("Router TaggedPorts = %v, want %v", router.TaggedPorts, want)
+			t.Errorf("Core01 TaggedPorts = %v, want %v", router.TaggedPorts, want)
 		}
 		if got := router.UntaggedPorts; len(got) != 0 {
-			t.Errorf("Router UntaggedPorts = %v, want empty", got)
+			t.Errorf("Core01 UntaggedPorts = %v, want empty", got)
 		}
 	})
 

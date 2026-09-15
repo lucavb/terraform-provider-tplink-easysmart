@@ -176,8 +176,9 @@ VLAN table (sal_vlan) — VERIFIED against live qvlan_ds, all 6 entries exact:
 - Entry: [marker:1][id:BE16][name:18 NUL-padded][memberMask:1][pad:00 00 00][tagMask:1]
 - marker: entry0=0x00, others=0x01, unused slots id=0 (semantics unknown; parse on id!=0)
 - untagged ports = memberMask & ^tagMask
-- Live: (1,"Default",mbrs=FF,tag=00), (4094,"Router",mbrs=D1,tag=D1), (1000,"Guest",FF,FF),
-  (1001,"IoT",FF,FF), (10,"Services",FF,FF), (5,"Legacy",FF,FF)
+- Fixture VLANs (anonymized lab names in testdata): (1,"Default",mbrs=FF,tag=00),
+  (4094,"Core01",mbrs=D1,tag=D1), (1000,"Lab01",FF,FF), (1001,"Lab",FF,FF),
+  (10,"Vlan0010",FF,FF), (5,"OldV05",FF,FF)
 - Port bit k (0-based) = UI port k+1; 0xD1 = ports {1,5,7,8}
 
 Other identified/unidentified:
@@ -196,8 +197,9 @@ Other identified/unidentified:
   [0x847]=6−mode, [0x84b]=00/06/05, [0x853]=06 iff mode 2, [0x84f]=07 mode-invariant.
   The round-4 IGMP-learned-list theory is FALSIFIED (priority revert left them moved,
   mode revert restored them exactly).
-- 0x38-0x59: 22B obfuscated system/credentials; MAC 74:DA:88:14:39:CB and IP 10.0.2.1 NOT
-  in plaintext; live switch runs DHCP (ip_ds.state=0), mgmt VLAN 1
+- 0x38-0x59: 22B obfuscated system/credentials; device MAC/IP are NOT in plaintext.
+  Committed parser testdata zeroes this block. Live switch runs DHCP (ip_ds.state=0),
+  mgmt VLAN 1
 - Live firmware reports "1.0.1 Build 20191204 Rel.71847" (SystemInfoRpm) — differs from the
   analyzed .bin (1.0.0 20211021); cfg layout above is derived empirically from the live fw.
 
@@ -275,7 +277,7 @@ vlans + ports datasources (non-verified fields). 10 files +303/−16; build + te
 + vet clean. Still open for later rounds: LAG (sal_trunk), 0x84f slot identity,
 0x84 UL-byte semantics, Broadcast-storm cfg behavior (untested), 0x830-0x83b constants.
 
-Round 5 DONE (live Playwright poke program on http://10.0.2.1/, authorized on
+Round 5 DONE (live Playwright poke program on the lab switch, authorized on
 link-down ports 2-5; every change reverted, final fetch byte-identical to baseline):
 - Found the live switch stuck at port 3 = 1000MF (the user's UI revert to Auto had
   never taken; poke baseline = config_3_1000MF byte-identical). Live 1000MF→Auto

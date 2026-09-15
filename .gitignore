@@ -17,3 +17,12 @@
 /examples/reconcile-vlans/terraform.d/
 /examples/reconcile-vlans/terraform.tfstate
 /examples/reconcile-vlans/terraform.tfstate.*
+
+# Local reverse-engineering and live-switch artifacts (never commit).
+/research/wip/
+/*-capture-*/
+/config-decode-capture-*/
+/config*.cfg
+/tplink-ghidra*
+/tplink-ghidra.rep/
+/*.zip

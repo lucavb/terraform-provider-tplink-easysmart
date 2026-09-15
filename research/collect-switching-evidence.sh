@@ -307,7 +307,7 @@ require_env "TPLINK_EASYSMART_PASSWORD"
 
 INSECURE_HTTP="${TPLINK_EASYSMART_INSECURE_HTTP:-true}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-OUT_DIR="${TPLINK_EASYSMART_OUTPUT_DIR:-./switching-capture-$STAMP}"
+OUT_DIR="${TPLINK_EASYSMART_OUTPUT_DIR:-./research/wip/switching-capture-$STAMP}"
 COOKIE_JAR="$OUT_DIR/cookies.txt"
 TRACE_DIR="$OUT_DIR/traces"
 BODY_DIR="$OUT_DIR/bodies"

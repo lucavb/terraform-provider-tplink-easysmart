@@ -38,7 +38,7 @@ terraform {
 
 ```hcl
 provider "tplinkeasysmart" {
-  host          = "10.0.2.1"
+  host          = "192.168.1.10"
   username      = "admin"
   password      = var.switch_password
   insecure_http = true
@@ -77,7 +77,7 @@ Arguments:
 
 ```hcl
 provider "tplinkeasysmart" {
-  host          = "10.0.2.1"
+  host          = "192.168.1.10"
   username      = "admin"
   password      = var.switch_password
   insecure_http = true

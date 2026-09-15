@@ -44,11 +44,11 @@ func TestParseConfigBackupBaseline(t *testing.T) {
 	t.Run("vlans", func(t *testing.T) {
 		want := []VLANEntry{
 			{ID: 1, Name: "Default", MemberMask: 0xFF, TagMask: 0x00},
-			{ID: 4094, Name: "Router", MemberMask: 0xD1, TagMask: 0xD1},
-			{ID: 1000, Name: "Guest", MemberMask: 0xFF, TagMask: 0xFF},
-			{ID: 1001, Name: "IoT", MemberMask: 0xFF, TagMask: 0xFF},
-			{ID: 10, Name: "Services", MemberMask: 0xFF, TagMask: 0xFF},
-			{ID: 5, Name: "Legacy", MemberMask: 0xFF, TagMask: 0xFF},
+			{ID: 4094, Name: "Core01", MemberMask: 0xD1, TagMask: 0xD1},
+			{ID: 1000, Name: "Lab01", MemberMask: 0xFF, TagMask: 0xFF},
+			{ID: 1001, Name: "Lab", MemberMask: 0xFF, TagMask: 0xFF},
+			{ID: 10, Name: "Vlan0010", MemberMask: 0xFF, TagMask: 0xFF},
+			{ID: 5, Name: "OldV05", MemberMask: 0xFF, TagMask: 0xFF},
 		}
 
 		if !reflect.DeepEqual(cfg.VLANs, want) {
