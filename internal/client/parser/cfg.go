@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/normalize"
 )
 
 // Binary layout constants for the TL-SG108PE config backup (config_back.cgi).
@@ -181,8 +183,8 @@ type Config struct {
 	// ASCII slot at 0x17. Only bytes up to the first NUL are decoded; the
 	// remainder of the slot is uninitialized memory, not structure.
 	Description string
-	Ports [8]PortConfig
-	VLANs []VLANEntry
+	Ports       [8]PortConfig
+	VLANs       []VLANEntry
 	// PVIDs holds the PVID of UI port k+1 at index k, from the diff-confirmed
 	// table at offset 0x400.
 	PVIDs [8]int
@@ -231,25 +233,16 @@ type VLANEntry struct {
 	TagMask    uint8
 }
 
-// Tagged returns the 1-based ports with a bit set in TagMask.
+// Tagged returns the 1-based ports with a bit set in TagMask, decoded by the
+// normalize package's canonical port-bitmask codec (bit k = port k+1).
 func (v VLANEntry) Tagged() []int {
-	return maskPorts(v.TagMask)
+	return normalize.DecodePortBitmask(int(v.TagMask), 8)
 }
 
-// Untagged returns the 1-based ports in MemberMask & ^TagMask.
+// Untagged returns the 1-based ports in MemberMask & ^TagMask, decoded by the
+// normalize codec. The AND-NOT happens on the byte values before delegation.
 func (v VLANEntry) Untagged() []int {
-	return maskPorts(v.MemberMask & ^v.TagMask)
-}
-
-// maskPorts expands a port bitmap into 1-based port numbers, bit k = port k+1.
-func maskPorts(mask uint8) []int {
-	ports := make([]int, 0, 8)
-	for bit := 0; bit < 8; bit++ {
-		if mask&(1<<bit) != 0 {
-			ports = append(ports, bit+1)
-		}
-	}
-	return ports
+	return normalize.DecodePortBitmask(int(v.MemberMask & ^v.TagMask), 8)
 }
 
 // ParseConfigBackup decodes a binary config backup downloaded from
