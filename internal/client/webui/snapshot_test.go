@@ -107,8 +107,16 @@ func TestClient_SnapshotServesBackupReader(t *testing.T) {
 func TestClient_SnapshotSurfacesFetchAndDecodeErrors(t *testing.T) {
 	t.Run("login page instead of backup", func(t *testing.T) {
 		loginFailure := testutil.ReadFixture(t, filepath.Join("internal", "testing", "fixtures", "login_failure.html"))
+		loginSuccess := testutil.ReadFixture(t, filepath.Join("internal", "testing", "fixtures", "login_success.html"))
 
+		// /logon.cgi answers the re-login retry with success so the retried
+		// request hits the still-login-page path; the assertion below pins
+		// exactly that ErrPageReturnedLogin outcome.
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/logon.cgi" {
+				_, _ = w.Write([]byte(loginSuccess))
+				return
+			}
 			_, _ = w.Write([]byte(loginFailure))
 		}))
 		defer server.Close()
