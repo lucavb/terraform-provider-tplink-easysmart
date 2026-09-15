@@ -10,18 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/providerdata"
 )
-
-func configureClient(req resource.ConfigureRequest, resp *resource.ConfigureResponse) client.Client {
-	providerData := configureProviderData(req, resp)
-	if providerData == nil {
-		return nil
-	}
-
-	return providerData.Client()
-}
 
 func configureProviderData(req resource.ConfigureRequest, resp *resource.ConfigureResponse) *providerdata.Data {
 	if req.ProviderData == nil {

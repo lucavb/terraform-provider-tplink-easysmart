@@ -12,17 +12,8 @@ import (
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/normalize"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
-
-var (
-	_ resource.Resource                = (*lagResource)(nil)
-	_ resource.ResourceWithConfigure   = (*lagResource)(nil)
-	_ resource.ResourceWithImportState = (*lagResource)(nil)
-)
-
-type lagResource struct {
-	client client.Client
-}
 
 type lagResourceModel struct {
 	ID      types.String `tfsdk:"id"`
@@ -31,15 +22,12 @@ type lagResourceModel struct {
 }
 
 func NewLAGResource() resource.Resource {
-	return &lagResource{}
+	return &resourceBase[lagResourceModel]{spec: lagSpec}
 }
 
-func (r *lagResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_lag"
-}
-
-func (r *lagResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = resourceschema.Schema{
+var lagSpec = resourceSpec[lagResourceModel]{
+	typeNameSuffix: "lag",
+	schema: resourceschema.Schema{
 		Description: "Manage one static LAG group and its member ports.",
 		Attributes: map[string]resourceschema.Attribute{
 			"id": resourceschema.StringAttribute{
@@ -56,100 +44,27 @@ func (r *lagResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Description: "Ports assigned to the LAG group.",
 			},
 		},
-	}
+	},
+	apply: applyLAG,
+	read:  readLAGRow,
+	delete: func(ctx context.Context, cli client.Client, current lagResourceModel, diags *diag.Diagnostics) {
+		if err := cli.DeleteLAG(ctx, int(current.GroupID.ValueInt64())); err != nil {
+			diags.AddError("Unable to delete LAG", err.Error())
+		}
+	},
+	importSpec: resourceImportSpec{
+		shape:          importNumeric,
+		attr:           "group_id",
+		min:            1,
+		invalidSummary: "Invalid group ID",
+		invalidDetail:  "group_id must be greater than zero.",
+	},
+	// LAG data does not exist in the binary backup at all, so drift reads
+	// are fully live per ADR-0001.
+	driftFromSnapshot: false,
 }
 
-func (r *lagResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.client = configureClient(req, resp)
-}
-
-func (r *lagResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan lagResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *lagResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state lagResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	refreshed, found, diags := r.readLAG(ctx, state.GroupID.ValueInt64())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !found {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
-}
-
-func (r *lagResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan lagResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *lagResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state lagResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	if r.client == nil {
-		resp.Diagnostics.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return
-	}
-
-	if err := r.client.DeleteLAG(ctx, int(state.GroupID.ValueInt64())); err != nil {
-		resp.Diagnostics.AddError("Unable to delete LAG", err.Error())
-	}
-}
-
-func (r *lagResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	groupID, ok := parseImportID(req.ID, "group_id", &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	if groupID < 1 {
-		resp.Diagnostics.AddAttributeError(path.Root("group_id"), "Invalid group ID", "group_id must be greater than zero.")
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("group_id"), groupID)...)
-}
-
-func (r *lagResource) apply(ctx context.Context, plan lagResourceModel, diags *diag.Diagnostics) (lagResourceModel, bool) {
-	if r.client == nil {
-		diags.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return lagResourceModel{}, false
-	}
-
+func applyLAG(ctx context.Context, cli client.Client, _ lagResourceModel, plan lagResourceModel, diags *diag.Diagnostics) (lagResourceModel, bool) {
 	groupID := plan.GroupID.ValueInt64()
 	if groupID < 1 {
 		diags.AddAttributeError(path.Root("group_id"), "Invalid group ID", "group_id must be greater than zero.")
@@ -168,13 +83,14 @@ func (r *lagResource) apply(ctx context.Context, plan lagResourceModel, diags *d
 		return lagResourceModel{}, false
 	}
 
-	if err := r.client.UpsertLAG(ctx, int(groupID), ports); err != nil {
+	if err := cli.UpsertLAG(ctx, int(groupID), ports); err != nil {
 		diags.AddError("Unable to apply LAG settings", err.Error())
 		return lagResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readLAG(ctx, groupID)
-	diags.Append(refreshDiags...)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found := scanLAG(ctx, cli, groupID, diags)
 	if diags.HasError() {
 		return lagResourceModel{}, false
 	}
@@ -186,13 +102,19 @@ func (r *lagResource) apply(ctx context.Context, plan lagResourceModel, diags *d
 	return refreshed, true
 }
 
-func (r *lagResource) readLAG(ctx context.Context, groupID int64) (lagResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
+// readLAGRow refreshes one LAG group from a state.Reader. LAG is fully live
+// (driftFromSnapshot false): no LAG data exists in the binary backup.
+// A group entry whose port list is empty is treated as not found, matching
+// the pre-seam readLAG.
+func readLAGRow(ctx context.Context, reader state.Reader, current lagResourceModel, diags *diag.Diagnostics) (lagResourceModel, bool) {
+	return scanLAG(ctx, reader, current.GroupID.ValueInt64(), diags)
+}
 
-	state, err := r.client.GetLAGs(ctx)
+func scanLAG(ctx context.Context, reader state.Reader, groupID int64, diags *diag.Diagnostics) (lagResourceModel, bool) {
+	state, err := reader.GetLAGs(ctx)
 	if err != nil {
 		diags.AddError("Unable to read LAG settings", err.Error())
-		return lagResourceModel{}, false, diags
+		return lagResourceModel{}, false
 	}
 
 	for _, group := range state.Groups {
@@ -200,21 +122,21 @@ func (r *lagResource) readLAG(ctx context.Context, groupID int64) (lagResourceMo
 			continue
 		}
 		if len(group.Ports) == 0 {
-			return lagResourceModel{}, false, diags
+			return lagResourceModel{}, false
 		}
 
 		ports, portDiags := int64SetFromInts(ctx, group.Ports)
 		diags.Append(portDiags...)
 		if diags.HasError() {
-			return lagResourceModel{}, false, diags
+			return lagResourceModel{}, false
 		}
 
 		return lagResourceModel{
 			ID:      stringifyID(groupID),
 			GroupID: types.Int64Value(groupID),
 			Ports:   ports,
-		}, true, diags
+		}, true
 	}
 
-	return lagResourceModel{}, false, diags
+	return lagResourceModel{}, false
 }

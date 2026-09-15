@@ -33,7 +33,7 @@ func TestPortStormControlReadMapsLiveStormTableToState(t *testing.T) {
 		StormTypes: []int{2, 4}, // multicast + broadcast
 	}})
 
-	stormResource := &portStormControlResource{}
+	stormResource := NewPortStormControlResource()
 	configureTestResource(t, stormResource, fake)
 
 	stale := crudState(t, stormResource, map[string]tftypesValue{
@@ -72,7 +72,7 @@ func TestPortStormControlReadMapsLiveStormTableToState(t *testing.T) {
 	}
 
 	// Failure path: surface the storm-table error, keep state untouched.
-	failingResource := &portStormControlResource{}
+	failingResource := NewPortStormControlResource()
 	failingFake := fakeclient.New()
 	failingFake.FailMethod(fakeclient.MethodGetPortStormControls, errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -99,7 +99,7 @@ func TestPortStormControlCreateRecordsOneSetPortStormControl(t *testing.T) {
 		StormTypes: []int{2, 4},
 	}})
 
-	stormResource := &portStormControlResource{}
+	stormResource := NewPortStormControlResource()
 	configureTestResource(t, stormResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, stormResource)}
@@ -146,7 +146,7 @@ func TestPortStormControlCreateRecordsOneSetPortStormControl(t *testing.T) {
 func TestPortStormControlImportState(t *testing.T) {
 	ctx := context.Background()
 
-	stormResource := &portStormControlResource{}
+	stormResource := NewPortStormControlResource().(resource.ResourceWithImportState)
 	configureTestResource(t, stormResource, fakeclient.New())
 
 	tests := []struct {
@@ -250,7 +250,7 @@ func TestPortStormControlValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake := fakeclient.New()
 			fake.FailMethod(fakeclient.MethodSetPortStormControl, injected)
 
-			stormResource := &portStormControlResource{}
+			stormResource := NewPortStormControlResource()
 			configureTestResource(t, stormResource, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, stormResource)}

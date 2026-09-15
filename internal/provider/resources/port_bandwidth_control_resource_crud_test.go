@@ -3,9 +3,10 @@ package resources
 // CRUD-level unit tests for the port bandwidth-control resource on the fake
 // client seam. Pinned bug classes: (1) Read drift mapping from the backup
 // (sal_rate ingress/egress tables) and failed-backup behavior, (2) Create
-// happy path with exactly one recorded SetPortBandwidthControl, (3)
-// ImportState ID handling, (4) domain validation (port id, 0-1000000 rate
-// range) before any write.
+// happy path with exactly one recorded SetPortBandwidthControl, whose
+// created state provably comes from the post-apply refresh rather than
+// echoing the plan, (3) ImportState ID handling, (4) domain validation
+// (port id, 0-1000000 rate range) before any write.
 
 import (
 	"context"
@@ -31,7 +32,7 @@ func TestPortBandwidthControlReadMapsConfigBackupToState(t *testing.T) {
 		EgressRateKbps:  1984,
 	}})
 
-	bandwidthResource := &portBandwidthControlResource{}
+	bandwidthResource := NewPortBandwidthControlResource()
 	configureTestResource(t, bandwidthResource, fake)
 
 	stale := crudState(t, bandwidthResource, map[string]tftypesValue{
@@ -61,7 +62,7 @@ func TestPortBandwidthControlReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: surface the snapshot error, keep state untouched.
-	failingResource := &portBandwidthControlResource{}
+	failingResource := NewPortBandwidthControlResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -87,7 +88,7 @@ func TestPortBandwidthControlCreateRecordsOneSetPortBandwidthControl(t *testing.
 		EgressRateKbps:  1984,
 	}})
 
-	bandwidthResource := &portBandwidthControlResource{}
+	bandwidthResource := NewPortBandwidthControlResource()
 	configureTestResource(t, bandwidthResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, bandwidthResource)}
@@ -119,10 +120,61 @@ func TestPortBandwidthControlCreateRecordsOneSetPortBandwidthControl(t *testing.
 	}
 }
 
+// TestPortBandwidthControlCreateServesStateFromPostApplyRefresh pins where
+// the created state comes from: with canned rates that DIFFER from the plan,
+// the created state must equal the canned values, proving it is the
+// post-apply refresh rather than an echo of the plan.
+func TestPortBandwidthControlCreateServesStateFromPostApplyRefresh(t *testing.T) {
+	ctx := context.Background()
+
+	// Canned 512/512 vs planned 1024/1984 (both inside the 0-1000000 range).
+	fake := fakeclient.New()
+	fake.SetPortBandwidthControls([]model.PortBandwidthControl{{
+		PortID:          2,
+		IngressRateKbps: 512,
+		EgressRateKbps:  512,
+	}})
+
+	bandwidthResource := NewPortBandwidthControlResource()
+	configureTestResource(t, bandwidthResource, fake)
+
+	response := &resource.CreateResponse{State: crudNullState(t, bandwidthResource)}
+	bandwidthResource.Create(ctx, resource.CreateRequest{
+		Plan: crudPlan(t, bandwidthResource, map[string]tftypesValue{
+			"port_id":           attrNumber(2),
+			"ingress_rate_kbps": attrNumber(1024),
+			"egress_rate_kbps":  attrNumber(1984),
+		}),
+	}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Create() diagnostics: %v", response.Diagnostics)
+	}
+
+	// The write must still carry the planned rates.
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodSetPortBandwidthControl {
+		t.Fatalf("recorded writes = %+v, want exactly one SetPortBandwidthControl", writes)
+	}
+	if writes[0].Args[0] != 2 || writes[0].Args[1] != 1024 || writes[0].Args[2] != 1984 {
+		t.Errorf("SetPortBandwidthControl args = %+v, want (2, 1024, 1984)", writes[0].Args)
+	}
+
+	var created portBandwidthControlResourceModel
+	crudDecode(t, ctx, response.State, &created)
+	if created.IngressRateKbps.ValueInt64() != 512 || created.EgressRateKbps.ValueInt64() != 512 {
+		t.Errorf("created state ingress/egress = %d/%d, want the canned 512/512 from GetPortBandwidthControls, proving the state is refreshed, not echoed from the plan",
+			created.IngressRateKbps.ValueInt64(), created.EgressRateKbps.ValueInt64())
+	}
+	if created.ID.ValueString() != "2" {
+		t.Errorf("created state id = %q, want 2", created.ID.ValueString())
+	}
+}
+
 func TestPortBandwidthControlImportState(t *testing.T) {
 	ctx := context.Background()
 
-	bandwidthResource := &portBandwidthControlResource{}
+	bandwidthResource := NewPortBandwidthControlResource().(resource.ResourceWithImportState)
 	configureTestResource(t, bandwidthResource, fakeclient.New())
 
 	tests := []struct {
@@ -194,7 +246,7 @@ func TestPortBandwidthControlValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake := fakeclient.New()
 			fake.FailMethod(fakeclient.MethodSetPortBandwidthControl, injected)
 
-			bandwidthResource := &portBandwidthControlResource{}
+			bandwidthResource := NewPortBandwidthControlResource()
 			configureTestResource(t, bandwidthResource, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, bandwidthResource)}

@@ -3,7 +3,6 @@ package resources
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -16,16 +15,10 @@ import (
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
-var (
-	_ resource.Resource                   = (*vlan8021qResource)(nil)
-	_ resource.ResourceWithConfigure      = (*vlan8021qResource)(nil)
-	_ resource.ResourceWithImportState    = (*vlan8021qResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*vlan8021qResource)(nil)
-)
+const maxVLANNameBytes = 10
 
 type vlan8021qResource struct {
-	client     client.Client
-	mutationMu *sync.Mutex
+	resourceBase[vlan8021qResourceModel]
 }
 
 type vlan8021qResourceModel struct {
@@ -36,18 +29,21 @@ type vlan8021qResourceModel struct {
 	UntaggedPorts types.Set    `tfsdk:"untagged_ports"`
 }
 
-const maxVLANNameBytes = 10
+// vlan8021qResource is the only resource with config-level validation: VLAN
+// names longer than the switch's 18-byte NUL-padded slot would truncate —
+// and Terraform would report an inconsistent result. The base deliberately
+// does not expose ValidateConfig so the other eight resources run none.
+var _ resource.ResourceWithValidateConfig = (*vlan8021qResource)(nil)
 
 func NewVLAN8021QResource() resource.Resource {
-	return &vlan8021qResource{}
+	return &vlan8021qResource{
+		resourceBase: resourceBase[vlan8021qResourceModel]{spec: vlan8021qSpec},
+	}
 }
 
-func (r *vlan8021qResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_vlan_8021q"
-}
-
-func (r *vlan8021qResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = resourceschema.Schema{
+var vlan8021qSpec = resourceSpec[vlan8021qResourceModel]{
+	typeNameSuffix: "vlan_8021q",
+	schema: resourceschema.Schema{
 		Description: "Manage one 802.1Q VLAN entry on the switch.",
 		Attributes: map[string]resourceschema.Attribute{
 			"id": resourceschema.StringAttribute{
@@ -73,17 +69,20 @@ func (r *vlan8021qResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description: "Ports that should be untagged members of the VLAN.",
 			},
 		},
-	}
-}
-
-func (r *vlan8021qResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	providerData := configureProviderData(req, resp)
-	if providerData == nil {
-		return
-	}
-
-	r.client = providerData.Client()
-	r.mutationMu = providerData.VLANMutationLock()
+	},
+	apply:  applyVLAN8021Q,
+	read:   readVLAN8021Q,
+	delete: deleteVLAN8021Q,
+	importSpec: resourceImportSpec{
+		shape:          importNumeric,
+		attr:           "vlan_id",
+		min:            1,
+		max:            4094,
+		invalidSummary: "Invalid VLAN ID",
+		invalidDetail:  "vlan_id must be in the range 1-4094.",
+	},
+	driftFromSnapshot: true,
+	vlanLock:          true,
 }
 
 func (r *vlan8021qResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -98,109 +97,7 @@ func (r *vlan8021qResource) ValidateConfig(ctx context.Context, req resource.Val
 	}
 }
 
-func (r *vlan8021qResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	r.lockMutation()
-	defer r.unlockMutation()
-
-	var plan vlan8021qResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *vlan8021qResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	r.lockMutation()
-	defer r.unlockMutation()
-
-	var current vlan8021qResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	// Drift read policy (ADR-0001): serve from the verified config-backup
-	// snapshot via the unified read seam. Errors surface as diagnostics;
-	// never silently fall back to the live pages.
-	reader, err := r.client.Snapshot(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
-		return
-	}
-
-	refreshed, found, diags := r.readVLAN(ctx, reader, current.VLANID.ValueInt64())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !found {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
-}
-
-func (r *vlan8021qResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	r.lockMutation()
-	defer r.unlockMutation()
-
-	var plan vlan8021qResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *vlan8021qResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	r.lockMutation()
-	defer r.unlockMutation()
-
-	var state vlan8021qResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	if err := r.client.DeleteVLAN(ctx, int(state.VLANID.ValueInt64())); err != nil {
-		resp.Diagnostics.AddError("Unable to delete VLAN", err.Error())
-	}
-}
-
-func (r *vlan8021qResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	vlanID, ok := parseImportID(req.ID, "vlan_id", &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	if vlanID < 1 || vlanID > 4094 {
-		resp.Diagnostics.AddAttributeError(path.Root("vlan_id"), "Invalid VLAN ID", "vlan_id must be in the range 1-4094.")
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("vlan_id"), vlanID)...)
-}
-
-func (r *vlan8021qResource) apply(ctx context.Context, plan vlan8021qResourceModel, diags *diag.Diagnostics) (vlan8021qResourceModel, bool) {
-	if r.client == nil {
-		diags.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return vlan8021qResourceModel{}, false
-	}
-
+func applyVLAN8021Q(ctx context.Context, cli client.Client, _ vlan8021qResourceModel, plan vlan8021qResourceModel, diags *diag.Diagnostics) (vlan8021qResourceModel, bool) {
 	vlanID := plan.VLANID.ValueInt64()
 	if vlanID < 1 || vlanID > 4094 {
 		diags.AddAttributeError(path.Root("vlan_id"), "Invalid VLAN ID", "vlan_id must be in the range 1-4094.")
@@ -225,15 +122,14 @@ func (r *vlan8021qResource) apply(ctx context.Context, plan vlan8021qResourceMod
 		return vlan8021qResourceModel{}, false
 	}
 
-	if err := r.client.UpsertVLAN(ctx, int(vlanID), plan.Name.ValueString(), taggedPorts, untaggedPorts); err != nil {
+	if err := cli.UpsertVLAN(ctx, int(vlanID), plan.Name.ValueString(), taggedPorts, untaggedPorts); err != nil {
 		diags.AddError("Unable to apply VLAN", err.Error())
 		return vlan8021qResourceModel{}, false
 	}
 
 	// Post-apply refresh: live pages by policy (flash-commit timing,
 	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found, refreshDiags := r.readVLAN(ctx, r.client, vlanID)
-	diags.Append(refreshDiags...)
+	refreshed, found := scanVLAN8021Q(ctx, cli, vlanID, diags)
 	if diags.HasError() {
 		return vlan8021qResourceModel{}, false
 	}
@@ -245,40 +141,26 @@ func (r *vlan8021qResource) apply(ctx context.Context, plan vlan8021qResourceMod
 	return refreshed, true
 }
 
-func (r *vlan8021qResource) lockMutation() {
-	if r.mutationMu != nil {
-		r.mutationMu.Lock()
+func deleteVLAN8021Q(ctx context.Context, cli client.Client, current vlan8021qResourceModel, diags *diag.Diagnostics) {
+	if err := cli.DeleteVLAN(ctx, int(current.VLANID.ValueInt64())); err != nil {
+		diags.AddError("Unable to delete VLAN", err.Error())
 	}
 }
 
-func (r *vlan8021qResource) unlockMutation() {
-	if r.mutationMu != nil {
-		r.mutationMu.Unlock()
-	}
+// readVLAN8021Q refreshes one VLAN entry from a state.Reader: from the
+// snapshot on the drift path (Read), and from the live pages on the
+// post-apply refresh path (apply passes the client itself, which satisfies
+// state.Reader via the embedded seam). Found/not-found semantics are
+// identical on both paths.
+func readVLAN8021Q(ctx context.Context, reader state.Reader, current vlan8021qResourceModel, diags *diag.Diagnostics) (vlan8021qResourceModel, bool) {
+	return scanVLAN8021Q(ctx, reader, current.VLANID.ValueInt64(), diags)
 }
 
-func validateVLANName(name string) error {
-	if len(name) == 0 {
-		return fmt.Errorf("VLAN name must not be empty")
-	}
-	if len(name) > maxVLANNameBytes {
-		return fmt.Errorf("VLAN name must contain at most %d bytes; the switch truncates longer names and Terraform would report an inconsistent result", maxVLANNameBytes)
-	}
-	return nil
-}
-
-// readVLAN refreshes one VLAN entry from a state.Reader: from the snapshot
-// on the drift path (Read), and from the live pages on the post-apply
-// refresh path (apply passes the client itself, which satisfies
-// state.Reader by embedding the seam). Found/not-found semantics are
-// identical on both paths — a missing VLAN yields found=false.
-func (r *vlan8021qResource) readVLAN(ctx context.Context, reader state.Reader, vlanID int64) (vlan8021qResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
+func scanVLAN8021Q(ctx context.Context, reader state.Reader, vlanID int64, diags *diag.Diagnostics) (vlan8021qResourceModel, bool) {
 	table, err := reader.GetVLANs(ctx)
 	if err != nil {
 		diags.AddError("Unable to read VLAN table", err.Error())
-		return vlan8021qResourceModel{}, false, diags
+		return vlan8021qResourceModel{}, false
 	}
 
 	for _, vlan := range table.VLANs {
@@ -297,10 +179,20 @@ func (r *vlan8021qResource) readVLAN(ctx context.Context, reader state.Reader, v
 			Name:          types.StringValue(vlan.Name),
 			TaggedPorts:   taggedSet,
 			UntaggedPorts: untaggedSet,
-		}, true, diags
+		}, true
 	}
 
-	return vlan8021qResourceModel{}, false, diags
+	return vlan8021qResourceModel{}, false
+}
+
+func validateVLANName(name string) error {
+	if len(name) == 0 {
+		return fmt.Errorf("VLAN name must not be empty")
+	}
+	if len(name) > maxVLANNameBytes {
+		return fmt.Errorf("VLAN name must contain at most %d bytes; the switch truncates longer names and Terraform would report an inconsistent result", maxVLANNameBytes)
+	}
+	return nil
 }
 
 func hasOverlappingPorts(left []int, right []int) bool {

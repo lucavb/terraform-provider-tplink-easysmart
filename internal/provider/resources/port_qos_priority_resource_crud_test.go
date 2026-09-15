@@ -27,7 +27,7 @@ func TestPortQoSPriorityReadMapsConfigBackupToState(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetPortQoSPriorities([]model.PortQoSPriority{{PortID: 4, Priority: 3}})
 
-	priorityResource := &portQoSPriorityResource{}
+	priorityResource := NewPortQoSPriorityResource()
 	configureTestResource(t, priorityResource, fake)
 
 	stale := crudState(t, priorityResource, map[string]tftypesValue{
@@ -53,7 +53,7 @@ func TestPortQoSPriorityReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: surface the snapshot error, keep state untouched.
-	failingResource := &portQoSPriorityResource{}
+	failingResource := NewPortQoSPriorityResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -75,7 +75,7 @@ func TestPortQoSPriorityCreateRecordsOneSetPortQoSPriority(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetPortQoSPriorities([]model.PortQoSPriority{{PortID: 3, Priority: 2}})
 
-	priorityResource := &portQoSPriorityResource{}
+	priorityResource := NewPortQoSPriorityResource()
 	configureTestResource(t, priorityResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, priorityResource)}
@@ -109,7 +109,7 @@ func TestPortQoSPriorityCreateRecordsOneSetPortQoSPriority(t *testing.T) {
 func TestPortQoSPriorityImportState(t *testing.T) {
 	ctx := context.Background()
 
-	priorityResource := &portQoSPriorityResource{}
+	priorityResource := NewPortQoSPriorityResource().(resource.ResourceWithImportState)
 	configureTestResource(t, priorityResource, fakeclient.New())
 
 	tests := []struct {
@@ -178,7 +178,7 @@ func TestPortQoSPriorityValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake := fakeclient.New()
 			fake.FailMethod(fakeclient.MethodSetPortQoSPriority, injected)
 
-			priorityResource := &portQoSPriorityResource{}
+			priorityResource := NewPortQoSPriorityResource()
 			configureTestResource(t, priorityResource, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, priorityResource)}

@@ -311,7 +311,7 @@ func (c *Client) Snapshot(_ context.Context) (state.Reader, error) {
 }
 
 func (c *Client) Authenticate(ctx context.Context) error {
-	c.record(MethodAuthenticate, ctx)
+	c.record(MethodAuthenticate)
 	if err := c.injectedError(MethodAuthenticate); err != nil {
 		return err
 	}

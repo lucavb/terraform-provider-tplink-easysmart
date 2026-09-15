@@ -14,16 +14,6 @@ import (
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
-var (
-	_ resource.Resource                = (*portBandwidthControlResource)(nil)
-	_ resource.ResourceWithConfigure   = (*portBandwidthControlResource)(nil)
-	_ resource.ResourceWithImportState = (*portBandwidthControlResource)(nil)
-)
-
-type portBandwidthControlResource struct {
-	client client.Client
-}
-
 type portBandwidthControlResourceModel struct {
 	ID              types.String `tfsdk:"id"`
 	PortID          types.Int64  `tfsdk:"port_id"`
@@ -32,15 +22,12 @@ type portBandwidthControlResourceModel struct {
 }
 
 func NewPortBandwidthControlResource() resource.Resource {
-	return &portBandwidthControlResource{}
+	return &resourceBase[portBandwidthControlResourceModel]{spec: portBandwidthControlSpec}
 }
 
-func (r *portBandwidthControlResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_port_bandwidth_control"
-}
-
-func (r *portBandwidthControlResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = resourceschema.Schema{
+var portBandwidthControlSpec = resourceSpec[portBandwidthControlResourceModel]{
+	typeNameSuffix: "port_bandwidth_control",
+	schema: resourceschema.Schema{
 		Description: "Manage one switch port's ingress and egress bandwidth-control rates.",
 		Attributes: map[string]resourceschema.Attribute{
 			"id": resourceschema.StringAttribute{
@@ -60,95 +47,21 @@ func (r *portBandwidthControlResource) Schema(_ context.Context, _ resource.Sche
 				Description: "Egress rate limit in Kbps. Set to `0` for unlimited.",
 			},
 		},
-	}
+	},
+	apply:  applyPortBandwidthControl,
+	read:   readPortBandwidthControlRow,
+	delete: nil,
+	importSpec: resourceImportSpec{
+		shape:          importNumeric,
+		attr:           "port_id",
+		min:            1,
+		invalidSummary: "Invalid port ID",
+		invalidDetail:  "port_id must be greater than zero.",
+	},
+	driftFromSnapshot: true,
 }
 
-func (r *portBandwidthControlResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.client = configureClient(req, resp)
-}
-
-func (r *portBandwidthControlResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan portBandwidthControlResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portBandwidthControlResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	// Drift read policy (ADR-0001): serve from the verified config-backup
-	// snapshot via the unified read seam (Snapshot → state.Reader). Errors
-	// surface as diagnostics; never silently fall back to the live pages.
-	var current portBandwidthControlResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	reader, err := r.client.Snapshot(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
-		return
-	}
-
-	refreshed, found, diags := r.readBandwidthControl(ctx, reader, current.PortID.ValueInt64())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !found {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
-}
-
-func (r *portBandwidthControlResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan portBandwidthControlResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portBandwidthControlResource) Delete(_ context.Context, _ resource.DeleteRequest, _ *resource.DeleteResponse) {
-}
-
-func (r *portBandwidthControlResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	portID, ok := parseImportID(req.ID, "port_id", &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	if portID < 1 {
-		resp.Diagnostics.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("port_id"), portID)...)
-}
-
-func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandwidthControlResourceModel, diags *diag.Diagnostics) (portBandwidthControlResourceModel, bool) {
-	if r.client == nil {
-		diags.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return portBandwidthControlResourceModel{}, false
-	}
-
+func applyPortBandwidthControl(ctx context.Context, cli client.Client, _ portBandwidthControlResourceModel, plan portBandwidthControlResourceModel, diags *diag.Diagnostics) (portBandwidthControlResourceModel, bool) {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
@@ -167,15 +80,14 @@ func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandw
 		return portBandwidthControlResourceModel{}, false
 	}
 
-	if err := r.client.SetPortBandwidthControl(ctx, int(portID), int(ingress), int(egress)); err != nil {
+	if err := cli.SetPortBandwidthControl(ctx, int(portID), int(ingress), int(egress)); err != nil {
 		diags.AddError("Unable to apply bandwidth control", err.Error())
 		return portBandwidthControlResourceModel{}, false
 	}
 
 	// Post-apply refresh: live pages by policy (flash-commit timing,
 	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found, refreshDiags := r.readBandwidthControl(ctx, r.client, portID)
-	diags.Append(refreshDiags...)
+	refreshed, found := scanPortBandwidthControl(ctx, cli, portID, diags)
 	if diags.HasError() {
 		return portBandwidthControlResourceModel{}, false
 	}
@@ -187,20 +99,22 @@ func (r *portBandwidthControlResource) apply(ctx context.Context, plan portBandw
 	return refreshed, true
 }
 
-// readBandwidthControl refreshes one port's rates from a state.Reader: from
-// the snapshot on the drift path (Read), and from the live
-// QosBandWidthControlRpm page on the post-apply refresh path (apply passes
-// the client itself, which satisfies state.Reader via the embedded seam).
-// The mapper consumes only PortID/IngressRateKbps/EgressRateKbps;
+// readPortBandwidthControlRow refreshes one port's rates from a
+// state.Reader: from the snapshot on the drift path (Read), and from the
+// live QosBandWidthControlRpm page on the post-apply refresh path (apply
+// passes the client itself, which satisfies state.Reader via the embedded
+// seam). The mapper consumes only PortID/IngressRateKbps/EgressRateKbps;
 // TrunkGroup is not served by the snapshot. Found/not-found semantics are
 // identical on both paths.
-func (r *portBandwidthControlResource) readBandwidthControl(ctx context.Context, reader state.Reader, portID int64) (portBandwidthControlResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
+func readPortBandwidthControlRow(ctx context.Context, reader state.Reader, current portBandwidthControlResourceModel, diags *diag.Diagnostics) (portBandwidthControlResourceModel, bool) {
+	return scanPortBandwidthControl(ctx, reader, current.PortID.ValueInt64(), diags)
+}
 
+func scanPortBandwidthControl(ctx context.Context, reader state.Reader, portID int64, diags *diag.Diagnostics) (portBandwidthControlResourceModel, bool) {
 	entries, err := reader.GetPortBandwidthControls(ctx)
 	if err != nil {
 		diags.AddError("Unable to read bandwidth control settings", err.Error())
-		return portBandwidthControlResourceModel{}, false, diags
+		return portBandwidthControlResourceModel{}, false
 	}
 
 	for _, entry := range entries {
@@ -213,8 +127,8 @@ func (r *portBandwidthControlResource) readBandwidthControl(ctx context.Context,
 			PortID:          types.Int64Value(portID),
 			IngressRateKbps: types.Int64Value(int64(entry.IngressRateKbps)),
 			EgressRateKbps:  types.Int64Value(int64(entry.EgressRateKbps)),
-		}, true, diags
+		}, true
 	}
 
-	return portBandwidthControlResourceModel{}, false, diags
+	return portBandwidthControlResourceModel{}, false
 }

@@ -15,7 +15,7 @@ import (
 )
 
 func TestVLANValidateConfigRejectsUnsupportedNames(t *testing.T) {
-	vlanResource := &vlan8021qResource{}
+	vlanResource := NewVLAN8021QResource().(*vlan8021qResource)
 	tests := []struct {
 		name     string
 		vlanName string
@@ -45,8 +45,8 @@ func TestVLANValidateConfigRejectsUnsupportedNames(t *testing.T) {
 func TestVLANResourcesShareMutationLock(t *testing.T) {
 	ctx := context.Background()
 	providerData := &providerdata.Data{}
-	first := &vlan8021qResource{}
-	second := &vlan8021qResource{}
+	first := NewVLAN8021QResource().(*vlan8021qResource)
+	second := NewVLAN8021QResource().(*vlan8021qResource)
 
 	for _, vlanResource := range []*vlan8021qResource{first, second} {
 		response := resource.ConfigureResponse{}

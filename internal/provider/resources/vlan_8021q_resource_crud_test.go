@@ -4,16 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
-	resourceschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/model"
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/providerdata"
@@ -21,103 +18,16 @@ import (
 )
 
 // CRUD-level unit tests for the 802.1Q VLAN resource, built on the fake
-// client seam. These pin four settled bug classes:
+// client seam. These pin five settled bug classes:
 //  1. Read drift mapping from the binary config backup,
 //  2. name validation rejecting >10-byte names before any client write,
 //  3. ImportState ID handling,
-//  4. VLAN write serialization through the shared mutation lock.
+//  4. VLAN write serialization through the shared mutation lock,
+//  5. Delete, apply-failure, refresh-not-found, and vanished-VLAN removal.
 //
-// Requests and responses are built by hand the same way vlanConfig() builds
-// tfsdk.Config in vlan_8021q_resource_test.go (tftypes values below).
-
-// ---- hand-built tfsdk scaffolding -------------------------------------------
-
-func vlanObjectTypes() tftypes.Object {
-	portSetType := tftypes.Set{ElementType: tftypes.Number}
-	return tftypes.Object{AttributeTypes: map[string]tftypes.Type{
-		"id":             tftypes.String,
-		"vlan_id":        tftypes.Number,
-		"name":           tftypes.String,
-		"tagged_ports":   portSetType,
-		"untagged_ports": portSetType,
-	}}
-}
-
-func vlanSchemaForTest(t *testing.T) resourceschema.Schema {
-	t.Helper()
-
-	schemaResponse := resource.SchemaResponse{}
-	(&vlan8021qResource{}).Schema(context.Background(), resource.SchemaRequest{}, &schemaResponse)
-	return schemaResponse.Schema
-}
-
-// vlanRawValue builds the resource's full-object raw value. id == nil makes
-// the computed id null, which is what a plan looks like before apply.
-func vlanRawValue(id *string, vlanID int64, name string, tagged, untagged []int) tftypes.Value {
-	portNumbers := func(ports []int) []tftypes.Value {
-		values := make([]tftypes.Value, 0, len(ports))
-		for _, port := range ports {
-			values = append(values, tftypes.NewValue(tftypes.Number, big.NewFloat(float64(port))))
-		}
-		return values
-	}
-
-	idValue := tftypes.NewValue(tftypes.String, nil)
-	if id != nil {
-		idValue = tftypes.NewValue(tftypes.String, *id)
-	}
-
-	return tftypes.NewValue(vlanObjectTypes(), map[string]tftypes.Value{
-		"id":             idValue,
-		"vlan_id":        tftypes.NewValue(tftypes.Number, big.NewFloat(float64(vlanID))),
-		"name":           tftypes.NewValue(tftypes.String, name),
-		"tagged_ports":   tftypes.NewValue(vlanObjectTypes().AttributeTypes["tagged_ports"], portNumbers(tagged)),
-		"untagged_ports": tftypes.NewValue(vlanObjectTypes().AttributeTypes["untagged_ports"], portNumbers(untagged)),
-	})
-}
-
-// nullAttributeObject returns a non-null object whose attributes are all
-// null: the safe initial state for hand-driven Import/Create/Update runs.
-func nullAttributeObject() tftypes.Value {
-	objectTypes := vlanObjectTypes()
-	attributes := make(map[string]tftypes.Value, len(objectTypes.AttributeTypes))
-	for name, attributeType := range objectTypes.AttributeTypes {
-		attributes[name] = tftypes.NewValue(attributeType, nil)
-	}
-	return tftypes.NewValue(objectTypes, attributes)
-}
-
-func vlanPlan(t *testing.T, vlanID int64, name string, tagged, untagged []int) tfsdk.Plan {
-	t.Helper()
-	return tfsdk.Plan{
-		Schema: vlanSchemaForTest(t),
-		Raw:    vlanRawValue(nil, vlanID, name, tagged, untagged),
-	}
-}
-
-func vlanState(t *testing.T, id string, vlanID int64, name string, tagged, untagged []int) tfsdk.State {
-	t.Helper()
-	return tfsdk.State{
-		Schema: vlanSchemaForTest(t),
-		Raw:    vlanRawValue(&id, vlanID, name, tagged, untagged),
-	}
-}
-
-// decodeVLANState decodes a built state into the resource model, so tests
-// assert through the same decode path production uses.
-func decodeVLANState(t *testing.T, ctx context.Context, state tfsdk.State) vlan8021qResourceModel {
-	t.Helper()
-
-	var out vlan8021qResourceModel
-	diags := state.Get(ctx, &out)
-	if diags.HasError() {
-		t.Fatalf("State.Get() diagnostics: %v", diags)
-	}
-	return out
-}
-
-// hasErrorWithSummary/hasErrorIncluding and the strPtr/int64Ptr id helpers
-// now live in crud_test_scaffolding_test.go (pure move, assertions unchanged).
+// Plans, states, and response decodes come from the shared schema-driven
+// scaffolding in crud_test_scaffolding_test.go, so assertions run through
+// the real Schema() and the production State.Get decode path.
 
 // configuredVLANResource mirrors the production wiring: the provider data
 // carries the client and the shared VLAN mutation lock, and Configure copies
@@ -126,7 +36,7 @@ func decodeVLANState(t *testing.T, ctx context.Context, state tfsdk.State) vlan8
 func configuredVLANResource(t *testing.T, providerData *providerdata.Data) *vlan8021qResource {
 	t.Helper()
 
-	vlanResource := &vlan8021qResource{}
+	vlanResource := NewVLAN8021QResource().(*vlan8021qResource)
 	response := &resource.ConfigureResponse{}
 	vlanResource.Configure(context.Background(), resource.ConfigureRequest{ProviderData: providerData}, response)
 	if response.Diagnostics.HasError() {
@@ -153,19 +63,26 @@ func TestVLANReadMapsConfigBackupToState(t *testing.T) {
 		}},
 	})
 
-	vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
 
-	// Stale state: the stored view no longer matches the switch backup.
-	staleState := vlanState(t, "42", 42, "stale-name", []int{1}, []int{5})
-	response := &resource.ReadResponse{State: staleState}
+	stale := crudState(t, vlanResource, map[string]tftypesValue{
+		"id":             attrString("42"),
+		"vlan_id":        attrNumber(42),
+		"name":           attrString("stale-name"),
+		"tagged_ports":   attrInt64Set(1),
+		"untagged_ports": attrInt64Set(5),
+	})
+	response := &resource.ReadResponse{State: stale}
 
-	vlanResource.Read(ctx, resource.ReadRequest{State: staleState}, response)
+	vlanResource.Read(ctx, resource.ReadRequest{State: stale}, response)
 
 	if response.Diagnostics.HasError() {
 		t.Fatalf("Read() diagnostics: %v", response.Diagnostics)
 	}
 
-	refreshed := decodeVLANState(t, ctx, response.State)
+	refreshed := vlan8021qResourceModel{}
+	crudDecode(t, ctx, response.State, &refreshed)
 	if got := refreshed.ID.ValueString(); got != "42" {
 		t.Errorf("id = %q, want 42", got)
 	}
@@ -199,9 +116,16 @@ func TestVLANReadFailedConfigBackupKeepsStateAndAddsDiagnostic(t *testing.T) {
 	fake := fakeclient.New()
 	fake.FailSnapshot(errors.New("switch unreachable"))
 
-	vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
 
-	stateBefore := vlanState(t, "42", 42, "stale-name", []int{1}, []int{5})
+	stateBefore := crudState(t, vlanResource, map[string]tftypesValue{
+		"id":             attrString("42"),
+		"vlan_id":        attrNumber(42),
+		"name":           attrString("stale-name"),
+		"tagged_ports":   attrInt64Set(1),
+		"untagged_ports": attrInt64Set(5),
+	})
 	response := &resource.ReadResponse{State: stateBefore}
 
 	vlanResource.Read(ctx, resource.ReadRequest{State: stateBefore}, response)
@@ -212,6 +136,41 @@ func TestVLANReadFailedConfigBackupKeepsStateAndAddsDiagnostic(t *testing.T) {
 
 	if !response.State.Raw.Equal(stateBefore.Raw) {
 		t.Errorf("Read() overwrote state on failure: got %v, want unchanged", response.State.Raw)
+	}
+}
+
+// TestVLANReadRemovesStateWhenVLANVanished pins base.go's silent-removal
+// contract: a drifted VLAN ID absent from the canned backup table must
+// RemoveResource without any diagnostic.
+func TestVLANReadRemovesStateWhenVLANVanished(t *testing.T) {
+	ctx := context.Background()
+
+	// The canned backup table no longer contains the state's VLAN 42.
+	fake := fakeclient.New()
+	fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 20, Name: "other"}}})
+
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
+
+	stale := crudState(t, vlanResource, map[string]tftypesValue{
+		"id":             attrString("42"),
+		"vlan_id":        attrNumber(42),
+		"name":           attrString("office"),
+		"tagged_ports":   attrInt64Set(2),
+		"untagged_ports": attrInt64Set(4),
+	})
+	response := &resource.ReadResponse{State: stale}
+
+	vlanResource.Read(ctx, resource.ReadRequest{State: stale}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Read() diagnostics = %v, want silent resource removal", response.Diagnostics)
+	}
+	// RemoveResource replaces the raw value with a null object: a bare null
+	// value, distinct from the all-null-attributes object crudNullState
+	// builds for pre-apply states.
+	if !response.State.Raw.IsNull() {
+		t.Errorf("Read() kept state for the vanished VLAN: %v, want the resource removed", response.State.Raw)
 	}
 }
 
@@ -243,13 +202,17 @@ func TestVLANValidationRejectsOverlongNamesBeforeAnyWrite(t *testing.T) {
 				ID:   20,
 				Name: test.vlanName,
 			}}})
-			vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
+			vlanResource := NewVLAN8021QResource()
+			configureTestResource(t, vlanResource, fake)
 
-			response := &resource.CreateResponse{
-				State: tfsdk.State{Schema: vlanSchemaForTest(t), Raw: nullAttributeObject()},
-			}
+			response := &resource.CreateResponse{State: crudNullState(t, vlanResource)}
 			vlanResource.Create(ctx, resource.CreateRequest{
-				Plan: vlanPlan(t, 20, test.vlanName, []int{}, []int{}),
+				Plan: crudPlan(t, vlanResource, map[string]tftypesValue{
+					"vlan_id":        attrNumber(20),
+					"name":           attrString(test.vlanName),
+					"tagged_ports":   attrInt64Set(),
+					"untagged_ports": attrInt64Set(),
+				}),
 			}, response)
 
 			if test.wantErr {
@@ -273,7 +236,8 @@ func TestVLANValidationRejectsOverlongNamesBeforeAnyWrite(t *testing.T) {
 				t.Errorf("recorded name = %v, want the passing 10-byte boundary name", writes[0].Args[1])
 			}
 			// Post-apply refresh must align state with the canned table.
-			created := decodeVLANState(t, ctx, response.State)
+			created := vlan8021qResourceModel{}
+			crudDecode(t, ctx, response.State, &created)
 			if created.Name.ValueString() != "1234567890" || created.ID.ValueString() != "20" {
 				t.Errorf("created state name/id = %q/%q, want refreshed for the 10-byte boundary",
 					created.Name.ValueString(), created.ID.ValueString())
@@ -289,14 +253,24 @@ func TestVLANValidationRejectsOverlongNamesBeforeAnyWrite(t *testing.T) {
 				ID:   20,
 				Name: "1234567890",
 			}}})
-			vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fake})
+			vlanResource := NewVLAN8021QResource()
+			configureTestResource(t, vlanResource, fake)
 
-			response := &resource.UpdateResponse{
-				State: tfsdk.State{Schema: vlanSchemaForTest(t), Raw: nullAttributeObject()},
-			}
+			response := &resource.UpdateResponse{State: crudNullState(t, vlanResource)}
 			vlanResource.Update(ctx, resource.UpdateRequest{
-				Plan:  vlanPlan(t, 20, test.vlanName, []int{}, []int{}),
-				State: vlanState(t, "20", 20, "1234567890", []int{}, []int{}),
+				Plan: crudPlan(t, vlanResource, map[string]tftypesValue{
+					"vlan_id":        attrNumber(20),
+					"name":           attrString(test.vlanName),
+					"tagged_ports":   attrInt64Set(),
+					"untagged_ports": attrInt64Set(),
+				}),
+				State: crudState(t, vlanResource, map[string]tftypesValue{
+					"id":             attrString("20"),
+					"vlan_id":        attrNumber(20),
+					"name":           attrString("1234567890"),
+					"tagged_ports":   attrInt64Set(),
+					"untagged_ports": attrInt64Set(),
+				}),
 			}, response)
 
 			if test.wantErr {
@@ -309,8 +283,14 @@ func TestVLANValidationRejectsOverlongNamesBeforeAnyWrite(t *testing.T) {
 				return
 			}
 
-			if got := len(fake.Writes()); got != 1 {
-				t.Fatalf("len(fake.Writes()) = %d, want 1 for the passing boundary name", got)
+			// Mirror the Create assertions: the passing write must carry the
+			// resource's UpsertVLAN method and the boundary name.
+			writes := fake.Writes()
+			if len(writes) != 1 || writes[0].Method != fakeclient.MethodUpsertVLAN {
+				t.Fatalf("recorded writes = %+v, want exactly one UpsertVLAN for the passing boundary name", writes)
+			}
+			if writes[0].Args[1] != "1234567890" {
+				t.Errorf("recorded name = %v, want the passing 10-byte boundary name", writes[0].Args[1])
 			}
 		})
 	}
@@ -320,7 +300,8 @@ func TestVLANValidationRejectsOverlongNamesBeforeAnyWrite(t *testing.T) {
 
 func TestVLANImportState(t *testing.T) {
 	ctx := context.Background()
-	vlanResource := configuredVLANResource(t, &providerdata.Data{SwitchClient: fakeclient.New()})
+	vlanResource := NewVLAN8021QResource().(resource.ResourceWithImportState)
+	configureTestResource(t, vlanResource, fakeclient.New())
 
 	tests := []struct {
 		name       string
@@ -354,9 +335,7 @@ func TestVLANImportState(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			response := &resource.ImportStateResponse{
-				State: tfsdk.State{Schema: vlanSchemaForTest(t), Raw: nullAttributeObject()},
-			}
+			response := &resource.ImportStateResponse{State: crudNullState(t, vlanResource)}
 			vlanResource.ImportState(ctx, resource.ImportStateRequest{ID: test.importID}, response)
 
 			for _, fragment := range test.wantErrors {
@@ -366,7 +345,8 @@ func TestVLANImportState(t *testing.T) {
 				}
 			}
 
-			imported := decodeVLANState(t, ctx, response.State)
+			imported := vlan8021qResourceModel{}
+			crudDecode(t, ctx, response.State, &imported)
 			if test.wantID != nil {
 				if response.Diagnostics.HasError() {
 					t.Fatalf("ImportState(%q) diagnostics: %v", test.importID, response.Diagnostics)
@@ -411,32 +391,40 @@ func TestVLANCreatesSerializeThroughMutationLock(t *testing.T) {
 	fake.SetVLANTable(model.VLANTable{VLANs: cannedVLANs})
 
 	providerData := &providerdata.Data{SwitchClient: fake}
+	vlanResource := configuredVLANResource(t, providerData)
 
-	schema := vlanSchemaForTest(t)
-	plans := make([]tfsdk.Plan, creationCount)
+	// Build the plans and blank response states up front so the goroutines
+	// below only drive Create.
+	planValues := make([]map[string]tftypesValue, creationCount)
 	for index := range creationCount {
-		plans[index] = tfsdk.Plan{
-			Schema: schema,
-			Raw:    vlanRawValue(nil, int64(100+index), "1234567890", nil, nil),
+		planValues[index] = map[string]tftypesValue{
+			"vlan_id":        attrNumber(int64(100 + index)),
+			"name":           attrString("1234567890"),
+			"tagged_ports":   attrInt64Set(),
+			"untagged_ports": attrInt64Set(),
 		}
 	}
+	blankState := crudNullState(t, vlanResource)
+
+	plans := make([]tfsdk.Plan, creationCount)
+	for index := range creationCount {
+		plans[index] = crudPlan(t, vlanResource, planValues[index])
+	}
+
+	responses := make([]*resource.CreateResponse, creationCount)
 
 	var wg sync.WaitGroup
-	responses := make([]*resource.CreateResponse, creationCount)
 	for index := range creationCount {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
 
-			vlanResource := &vlan8021qResource{}
-			configureResponse := &resource.ConfigureResponse{}
-			vlanResource.Configure(context.Background(),
-				resource.ConfigureRequest{ProviderData: providerData}, configureResponse)
+			vlanResource := configuredVLANResource(t, providerData)
 
-			responses[index] = &resource.CreateResponse{
-				State: tfsdk.State{Schema: schema, Raw: nullAttributeObject()},
-			}
-			vlanResource.Create(context.Background(), resource.CreateRequest{Plan: plans[index]}, responses[index])
+			responses[index] = &resource.CreateResponse{State: blankState}
+			vlanResource.Create(context.Background(), resource.CreateRequest{
+				Plan: plans[index],
+			}, responses[index])
 		}(index)
 	}
 	wg.Wait()
@@ -473,5 +461,176 @@ func TestVLANCreatesSerializeThroughMutationLock(t *testing.T) {
 
 	if got := fake.PeakConcurrentWrites(); got != 1 {
 		t.Errorf("PeakConcurrentWrites() = %d, want 1: VLAN writes must serialize behind the shared mutation lock", got)
+	}
+}
+
+// ---- suite 5: apply failure, refresh not found, Delete -----------------------
+
+// TestVLANCreateApplyFailureSurfacesDiagnosticAndKeepsFailedWrite pins the
+// UpsertVLAN failure branch: the apply diagnostic carries the injected
+// error, the failed write is still recorded (record-then-fail), and state
+// stays null.
+func TestVLANCreateApplyFailureSurfacesDiagnosticAndKeepsFailedWrite(t *testing.T) {
+	ctx := context.Background()
+
+	fake := fakeclient.New()
+	fake.FailUpsertVLAN(errors.New("switch write rejected"))
+
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
+
+	response := &resource.CreateResponse{State: crudNullState(t, vlanResource)}
+	vlanResource.Create(ctx, resource.CreateRequest{
+		Plan: crudPlan(t, vlanResource, map[string]tftypesValue{
+			"vlan_id":        attrNumber(42),
+			"name":           attrString("office"),
+			"tagged_ports":   attrInt64Set(2),
+			"untagged_ports": attrInt64Set(4),
+		}),
+	}, response)
+
+	if !hasErrorWithSummary(response.Diagnostics, "Unable to apply VLAN") {
+		t.Fatalf("Create() diagnostics = %v, want an %q error", response.Diagnostics, "Unable to apply VLAN")
+	}
+	if !hasErrorIncluding(response.Diagnostics, "switch write rejected") {
+		t.Errorf("Create() diagnostics = %v, want the injected UpsertVLAN error in the detail", response.Diagnostics)
+	}
+
+	// Record-then-fail: the failed write is still recorded.
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodUpsertVLAN {
+		t.Fatalf("recorded writes = %+v, want exactly one recorded (failed) UpsertVLAN", writes)
+	}
+	if writes[0].Args[0] != 42 || writes[0].Args[1] != "office" {
+		t.Errorf("UpsertVLAN args = %+v, want (42, office, ...)", writes[0].Args)
+	}
+
+	created := vlan8021qResourceModel{}
+	crudDecode(t, ctx, response.State, &created)
+	if !created.ID.IsNull() || !created.VLANID.IsNull() {
+		t.Errorf("Create() wrote state despite the apply failure: id/vlan_id = %v/%v, want null",
+			created.ID, created.VLANID)
+	}
+}
+
+// TestVLANCreateRefreshNotFoundSurfacesDiagnostic pins the post-apply
+// refresh branch: the write succeeds but the canned table misses the plan's
+// VID, so state must stay null with the refresh-not-found diagnostic and
+// exactly one recorded write.
+func TestVLANCreateRefreshNotFoundSurfacesDiagnostic(t *testing.T) {
+	ctx := context.Background()
+
+	// The canned table misses the planned VID 42, so the post-apply refresh
+	// cannot find the row.
+	fake := fakeclient.New()
+	fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 20, Name: "other"}}})
+
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
+
+	response := &resource.CreateResponse{State: crudNullState(t, vlanResource)}
+	vlanResource.Create(ctx, resource.CreateRequest{
+		Plan: crudPlan(t, vlanResource, map[string]tftypesValue{
+			"vlan_id":        attrNumber(42),
+			"name":           attrString("office"),
+			"tagged_ports":   attrInt64Set(2),
+			"untagged_ports": attrInt64Set(4),
+		}),
+	}, response)
+
+	if !hasErrorWithSummary(response.Diagnostics, "Unable to refresh VLAN") {
+		t.Fatalf("Create() diagnostics = %v, want an %q error", response.Diagnostics, "Unable to refresh VLAN")
+	}
+	if !hasErrorIncluding(response.Diagnostics, "VLAN 42 was not found after apply.") {
+		t.Errorf("Create() diagnostics = %v, want the refresh-not-found detail for VLAN 42", response.Diagnostics)
+	}
+
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodUpsertVLAN {
+		t.Fatalf("recorded writes = %+v, want exactly one UpsertVLAN", writes)
+	}
+	if writes[0].Args[0] != 42 {
+		t.Errorf("UpsertVLAN vlan id arg = %v, want 42", writes[0].Args[0])
+	}
+
+	created := vlan8021qResourceModel{}
+	crudDecode(t, ctx, response.State, &created)
+	if !created.ID.IsNull() || !created.VLANID.IsNull() {
+		t.Errorf("Create() wrote state despite the refresh failure: id/vlan_id = %v/%v, want null",
+			created.ID, created.VLANID)
+	}
+}
+
+// TestVLANDeleteRecordsOneDeleteVLAN pins the delete hook: happy-path Delete
+// must produce exactly one recorded DeleteVLAN write with the state's VLAN
+// ID and no diagnostics.
+func TestVLANDeleteRecordsOneDeleteVLAN(t *testing.T) {
+	ctx := context.Background()
+
+	fake := fakeclient.New()
+
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
+
+	response := &resource.DeleteResponse{}
+	vlanResource.Delete(ctx, resource.DeleteRequest{
+		State: crudState(t, vlanResource, map[string]tftypesValue{
+			"id":             attrString("42"),
+			"vlan_id":        attrNumber(42),
+			"name":           attrString("office"),
+			"tagged_ports":   attrInt64Set(2),
+			"untagged_ports": attrInt64Set(4),
+		}),
+	}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Delete() diagnostics: %v", response.Diagnostics)
+	}
+
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodDeleteVLAN {
+		t.Fatalf("recorded writes = %+v, want exactly one DeleteVLAN", writes)
+	}
+	if writes[0].Args[0] != 42 {
+		t.Errorf("DeleteVLAN vlan id arg = %v, want 42", writes[0].Args[0])
+	}
+}
+
+// TestVLANDeleteFailureSurfacesDiagnosticAndKeepsFailedWrite pins the delete
+// failure branch: the exact "Unable to delete VLAN" diagnostic, and the
+// failed write IS still recorded (record-then-fail).
+func TestVLANDeleteFailureSurfacesDiagnosticAndKeepsFailedWrite(t *testing.T) {
+	ctx := context.Background()
+
+	fake := fakeclient.New()
+	fake.FailDeleteVLAN(errors.New("switch write rejected"))
+
+	vlanResource := NewVLAN8021QResource()
+	configureTestResource(t, vlanResource, fake)
+
+	response := &resource.DeleteResponse{}
+	vlanResource.Delete(ctx, resource.DeleteRequest{
+		State: crudState(t, vlanResource, map[string]tftypesValue{
+			"id":             attrString("42"),
+			"vlan_id":        attrNumber(42),
+			"name":           attrString("office"),
+			"tagged_ports":   attrInt64Set(2),
+			"untagged_ports": attrInt64Set(4),
+		}),
+	}, response)
+
+	if !hasErrorWithSummary(response.Diagnostics, "Unable to delete VLAN") {
+		t.Fatalf("Delete() diagnostics = %v, want an %q error", response.Diagnostics, "Unable to delete VLAN")
+	}
+	if !hasErrorIncluding(response.Diagnostics, "switch write rejected") {
+		t.Errorf("Delete() diagnostics = %v, want the injected DeleteVLAN error in the detail", response.Diagnostics)
+	}
+
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodDeleteVLAN {
+		t.Fatalf("recorded writes = %+v, want exactly one recorded (failed) DeleteVLAN", writes)
+	}
+	if writes[0].Args[0] != 42 {
+		t.Errorf("DeleteVLAN vlan id arg = %v, want 42", writes[0].Args[0])
 	}
 }

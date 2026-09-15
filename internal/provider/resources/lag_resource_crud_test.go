@@ -6,7 +6,8 @@ package resources
 // table and failed-read behavior, (2) Create happy path with exactly one
 // recorded UpsertLAG carrying the normalized (sorted) port set, (3)
 // ImportState ID handling, (4) domain validation (group id, at-least-two
-// ports) before any write.
+// ports) before any write, (5) Delete recording DeleteLAG with the state's
+// group id, including the failure diagnostic.
 
 import (
 	"context"
@@ -28,7 +29,7 @@ func TestLAGReadMapsLiveLAGTableToState(t *testing.T) {
 		Ports:   []int{6, 7},
 	}}})
 
-	res := &lagResource{}
+	res := NewLAGResource()
 	configureTestResource(t, res, fake)
 
 	stale := crudState(t, res, map[string]tftypesValue{
@@ -58,7 +59,7 @@ func TestLAGReadMapsLiveLAGTableToState(t *testing.T) {
 	}
 
 	// Failure path: surface the LAG-table error, keep state untouched.
-	failingResource := &lagResource{}
+	failingResource := NewLAGResource()
 	failingFake := fakeclient.New()
 	failingFake.FailMethod(fakeclient.MethodGetLAGs, errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -83,7 +84,7 @@ func TestLAGCreateRecordsOneUpsertLAG(t *testing.T) {
 		Ports:   []int{5, 6},
 	}}})
 
-	res := &lagResource{}
+	res := NewLAGResource()
 	configureTestResource(t, res, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, res)}
@@ -127,7 +128,7 @@ func TestLAGCreateRecordsOneUpsertLAG(t *testing.T) {
 func TestLAGImportState(t *testing.T) {
 	ctx := context.Background()
 
-	res := &lagResource{}
+	res := NewLAGResource().(resource.ResourceWithImportState)
 	configureTestResource(t, res, fakeclient.New())
 
 	tests := []struct {
@@ -196,7 +197,7 @@ func TestLAGValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake := fakeclient.New()
 			fake.FailMethod(fakeclient.MethodUpsertLAG, injected)
 
-			res := &lagResource{}
+			res := NewLAGResource()
 			configureTestResource(t, res, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, res)}
@@ -216,5 +217,75 @@ func TestLAGValidationRejectsBeforeAnyWrite(t *testing.T) {
 				t.Fatalf("len(fake.Writes()) = %d, want 0: validation must reject before any client write", got)
 			}
 		})
+	}
+}
+
+// TestLAGDeleteRecordsOneDeleteLAG pins the delete closure: happy-path
+// Delete must produce exactly one recorded DeleteLAG write with the state's
+// group id and no diagnostics.
+func TestLAGDeleteRecordsOneDeleteLAG(t *testing.T) {
+	ctx := context.Background()
+
+	fake := fakeclient.New()
+
+	res := NewLAGResource()
+	configureTestResource(t, res, fake)
+
+	response := &resource.DeleteResponse{}
+	res.Delete(ctx, resource.DeleteRequest{
+		State: crudState(t, res, map[string]tftypesValue{
+			"id":       attrString("2"),
+			"group_id": attrNumber(2),
+			"ports":    attrInt64Set(6, 7),
+		}),
+	}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Delete() diagnostics: %v", response.Diagnostics)
+	}
+
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodDeleteLAG {
+		t.Fatalf("recorded writes = %+v, want exactly one DeleteLAG", writes)
+	}
+	if writes[0].Args[0] != 2 {
+		t.Errorf("DeleteLAG group id arg = %v, want 2", writes[0].Args[0])
+	}
+}
+
+// TestLAGDeleteFailureSurfacesDiagnosticAndKeepsFailedWrite pins the delete
+// failure branch: the exact "Unable to delete LAG" diagnostic, and the
+// failed write IS still recorded (record-then-fail).
+func TestLAGDeleteFailureSurfacesDiagnosticAndKeepsFailedWrite(t *testing.T) {
+	ctx := context.Background()
+
+	fake := fakeclient.New()
+	fake.FailMethod(fakeclient.MethodDeleteLAG, errors.New("switch write rejected"))
+
+	res := NewLAGResource()
+	configureTestResource(t, res, fake)
+
+	response := &resource.DeleteResponse{}
+	res.Delete(ctx, resource.DeleteRequest{
+		State: crudState(t, res, map[string]tftypesValue{
+			"id":       attrString("2"),
+			"group_id": attrNumber(2),
+			"ports":    attrInt64Set(6, 7),
+		}),
+	}, response)
+
+	if !hasErrorWithSummary(response.Diagnostics, "Unable to delete LAG") {
+		t.Fatalf("Delete() diagnostics = %v, want an %q error", response.Diagnostics, "Unable to delete LAG")
+	}
+	if !hasErrorIncluding(response.Diagnostics, "switch write rejected") {
+		t.Errorf("Delete() diagnostics = %v, want the injected DeleteLAG error in the detail", response.Diagnostics)
+	}
+
+	writes := fake.Writes()
+	if len(writes) != 1 || writes[0].Method != fakeclient.MethodDeleteLAG {
+		t.Fatalf("recorded writes = %+v, want exactly one recorded (failed) DeleteLAG", writes)
+	}
+	if writes[0].Args[0] != 2 {
+		t.Errorf("DeleteLAG group id arg = %v, want 2", writes[0].Args[0])
 	}
 }

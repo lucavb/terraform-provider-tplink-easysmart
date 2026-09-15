@@ -11,6 +11,7 @@ package resources
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -29,7 +30,7 @@ func TestIGMPSnoopingReadMapsConfigBackupToState(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetIGMPSnooping(model.IGMPSnooping{ID: "igmp_snooping", Enabled: true, ReportMessageSuppression: false})
 
-	igmpResource := &igmpSnoopingResource{}
+	igmpResource := NewIGMPSnoopingResource()
 	configureTestResource(t, igmpResource, fake)
 
 	// Read ignores the prior state entirely and rebinds to the backup.
@@ -53,7 +54,7 @@ func TestIGMPSnoopingReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: surface the snapshot error, keep state untouched.
-	failingResource := &igmpSnoopingResource{}
+	failingResource := NewIGMPSnoopingResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -76,7 +77,7 @@ func TestIGMPSnoopingCreateRecordsOneUpdateIGMPSnooping(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetIGMPSnooping(model.IGMPSnooping{ID: "igmp_snooping", Enabled: true, ReportMessageSuppression: false})
 
-	igmpResource := &igmpSnoopingResource{}
+	igmpResource := NewIGMPSnoopingResource()
 	configureTestResource(t, igmpResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, igmpResource)}
@@ -109,7 +110,7 @@ func TestIGMPSnoopingCreateRecordsOneUpdateIGMPSnooping(t *testing.T) {
 func TestIGMPSnoopingImportState(t *testing.T) {
 	ctx := context.Background()
 
-	igmpResource := &igmpSnoopingResource{}
+	igmpResource := NewIGMPSnoopingResource().(resource.ResourceWithImportState)
 	configureTestResource(t, igmpResource, fakeclient.New())
 
 	tests := []struct {
@@ -119,8 +120,8 @@ func TestIGMPSnoopingImportState(t *testing.T) {
 		wantID     *string
 	}{
 		{name: "valid sentinel id", importID: igmpSnoopingID, wantID: strPtr(igmpSnoopingID)},
-		{name: "wrong id rejected", importID: "bogus", wantErrors: []string{"Invalid import identifier", igmpSnoopingID}},
-		{name: "numeric id rejected", importID: "0", wantErrors: []string{"Invalid import identifier", igmpSnoopingID}},
+		{name: "wrong id rejected", importID: "bogus", wantErrors: []string{"Invalid import identifier", igmpSnoopingID, fmt.Sprintf("got %q", "bogus")}},
+		{name: "numeric id rejected", importID: "0", wantErrors: []string{"Invalid import identifier", igmpSnoopingID, fmt.Sprintf("got %q", "0")}},
 	}
 
 	for _, test := range tests {

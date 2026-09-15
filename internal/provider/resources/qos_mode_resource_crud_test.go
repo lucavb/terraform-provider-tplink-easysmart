@@ -10,6 +10,7 @@ package resources
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -28,7 +29,7 @@ func TestQoSModeReadMapsConfigBackupToState(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetQoSMode(model.QoSMode{ID: "qos", Mode: 2})
 
-	modeResource := &qosModeResource{}
+	modeResource := NewQoSModeResource()
 	configureTestResource(t, modeResource, fake)
 
 	response := &resource.ReadResponse{State: crudNullState(t, modeResource)}
@@ -48,7 +49,7 @@ func TestQoSModeReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: surface the snapshot error, keep state untouched.
-	failingResource := &qosModeResource{}
+	failingResource := NewQoSModeResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -71,7 +72,7 @@ func TestQoSModeCreateRecordsOneUpdateQoSMode(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetQoSMode(model.QoSMode{Mode: 1})
 
-	modeResource := &qosModeResource{}
+	modeResource := NewQoSModeResource()
 	configureTestResource(t, modeResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, modeResource)}
@@ -104,7 +105,7 @@ func TestQoSModeCreateRecordsOneUpdateQoSMode(t *testing.T) {
 func TestQoSModeImportState(t *testing.T) {
 	ctx := context.Background()
 
-	modeResource := &qosModeResource{}
+	modeResource := NewQoSModeResource().(resource.ResourceWithImportState)
 	configureTestResource(t, modeResource, fakeclient.New())
 
 	tests := []struct {
@@ -114,9 +115,9 @@ func TestQoSModeImportState(t *testing.T) {
 		wantID     *string
 	}{
 		{name: "valid sentinel id", importID: qosModeID, wantID: strPtr(qosModeID)},
-		{name: "wrong id rejected", importID: "bogus", wantErrors: []string{"Invalid import identifier", qosModeID}},
-		{name: "numeric id rejected", importID: "0", wantErrors: []string{"Invalid import identifier", qosModeID}},
-		{name: "negative id rejected", importID: "-1", wantErrors: []string{"Invalid import identifier", qosModeID}},
+		{name: "wrong id rejected", importID: "bogus", wantErrors: []string{"Invalid import identifier", qosModeID, fmt.Sprintf("got %q", "bogus")}},
+		{name: "numeric id rejected", importID: "0", wantErrors: []string{"Invalid import identifier", qosModeID, fmt.Sprintf("got %q", "0")}},
+		{name: "negative id rejected", importID: "-1", wantErrors: []string{"Invalid import identifier", qosModeID, fmt.Sprintf("got %q", "-1")}},
 	}
 
 	for _, test := range tests {
@@ -156,7 +157,7 @@ func TestQoSModeValidationRejectsUnknownModeBeforeAnyWrite(t *testing.T) {
 	fake := fakeclient.New()
 	fake.FailMethod(fakeclient.MethodUpdateQoSMode, injected)
 
-	modeResource := &qosModeResource{}
+	modeResource := NewQoSModeResource()
 	configureTestResource(t, modeResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, modeResource)}

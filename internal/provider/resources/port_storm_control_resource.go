@@ -11,17 +11,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client"
+	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
-
-var (
-	_ resource.Resource                = (*portStormControlResource)(nil)
-	_ resource.ResourceWithConfigure   = (*portStormControlResource)(nil)
-	_ resource.ResourceWithImportState = (*portStormControlResource)(nil)
-)
-
-type portStormControlResource struct {
-	client client.Client
-}
 
 type portStormControlResourceModel struct {
 	ID         types.String `tfsdk:"id"`
@@ -32,15 +23,12 @@ type portStormControlResourceModel struct {
 }
 
 func NewPortStormControlResource() resource.Resource {
-	return &portStormControlResource{}
+	return &resourceBase[portStormControlResourceModel]{spec: portStormControlSpec}
 }
 
-func (r *portStormControlResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_port_storm_control"
-}
-
-func (r *portStormControlResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = resourceschema.Schema{
+var portStormControlSpec = resourceSpec[portStormControlResourceModel]{
+	typeNameSuffix: "port_storm_control",
+	schema: resourceschema.Schema{
 		Description: "Manage one switch port's storm-control rate and enabled storm types.",
 		Attributes: map[string]resourceschema.Attribute{
 			"id": resourceschema.StringAttribute{
@@ -65,92 +53,27 @@ func (r *portStormControlResource) Schema(_ context.Context, _ resource.SchemaRe
 				Description: "Storm types included in the limit. Supported values are `ul_frame`, `multicast`, and `broadcast`. Use an empty set when `enabled = false`.",
 			},
 		},
-	}
+	},
+	apply:  applyPortStormControl,
+	read:   readPortStormControlRow,
+	delete: nil,
+	importSpec: resourceImportSpec{
+		shape:          importNumeric,
+		attr:           "port_id",
+		min:            1,
+		invalidSummary: "Invalid port ID",
+		invalidDetail:  "port_id must be greater than zero.",
+	},
+	// Deliberately FULLY .htm-based, unlike the other cfg-rebound resources
+	// (ADR-0001): the cfg storm-rate array at 0x98 is live-poke-proven
+	// MULTICAST-ONLY, and UL/Broadcast storm rates are absent from the cfg
+	// entirely. A cfg hybrid would read rate 0 for a UL/Broadcast-only
+	// storm while the UI reports a real rate, so rate + enabled + types all
+	// come from the storm page (scInfo).
+	driftFromSnapshot: false,
 }
 
-func (r *portStormControlResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.client = configureClient(req, resp)
-}
-
-func (r *portStormControlResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan portStormControlResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portStormControlResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	// Deliberately FULLY .htm-based, unlike the other cfg-rebound resources:
-	// the cfg storm-rate array at 0x98 is live-poke-proven MULTICAST-ONLY,
-	// and UL/Broadcast storm rates are absent from the cfg entirely. A cfg
-	// hybrid would read rate 0 for a UL/Broadcast-only storm while the UI
-	// reports a real rate, so rate + enabled + types all come from the storm
-	// page (scInfo) via readStormControl.
-	var state portStormControlResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	refreshed, found, diags := r.readStormControl(ctx, state.PortID.ValueInt64())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !found {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
-}
-
-func (r *portStormControlResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan portStormControlResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portStormControlResource) Delete(_ context.Context, _ resource.DeleteRequest, _ *resource.DeleteResponse) {
-}
-
-func (r *portStormControlResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	portID, ok := parseImportID(req.ID, "port_id", &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	if portID < 1 {
-		resp.Diagnostics.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("port_id"), portID)...)
-}
-
-func (r *portStormControlResource) apply(ctx context.Context, plan portStormControlResourceModel, diags *diag.Diagnostics) (portStormControlResourceModel, bool) {
-	if r.client == nil {
-		diags.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return portStormControlResourceModel{}, false
-	}
-
+func applyPortStormControl(ctx context.Context, cli client.Client, _ portStormControlResourceModel, plan portStormControlResourceModel, diags *diag.Diagnostics) (portStormControlResourceModel, bool) {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
@@ -185,13 +108,14 @@ func (r *portStormControlResource) apply(ctx context.Context, plan portStormCont
 		}
 	}
 
-	if err := r.client.SetPortStormControl(ctx, int(portID), enabled, int(rate), stormTypes); err != nil {
+	if err := cli.SetPortStormControl(ctx, int(portID), enabled, int(rate), stormTypes); err != nil {
 		diags.AddError("Unable to apply storm control", err.Error())
 		return portStormControlResourceModel{}, false
 	}
 
-	refreshed, found, refreshDiags := r.readStormControl(ctx, portID)
-	diags.Append(refreshDiags...)
+	// Post-apply refresh: live pages by policy (flash-commit timing,
+	// ADR-0001); the client satisfies state.Reader via the embedded seam.
+	refreshed, found := scanPortStormControl(ctx, cli, portID, diags)
 	if diags.HasError() {
 		return portStormControlResourceModel{}, false
 	}
@@ -203,13 +127,19 @@ func (r *portStormControlResource) apply(ctx context.Context, plan portStormCont
 	return refreshed, true
 }
 
-func (r *portStormControlResource) readStormControl(ctx context.Context, portID int64) (portStormControlResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
+// readPortStormControlRow refreshes one port's storm-control state from a
+// state.Reader. Storm control is fully live (driftFromSnapshot false): the
+// mapper consumes Enabled/RateKbps and maps the StormTypes value bits back
+// to names; TrunkGroup is ignored even on the live path.
+func readPortStormControlRow(ctx context.Context, reader state.Reader, current portStormControlResourceModel, diags *diag.Diagnostics) (portStormControlResourceModel, bool) {
+	return scanPortStormControl(ctx, reader, current.PortID.ValueInt64(), diags)
+}
 
-	entries, err := r.client.GetPortStormControls(ctx)
+func scanPortStormControl(ctx context.Context, reader state.Reader, portID int64, diags *diag.Diagnostics) (portStormControlResourceModel, bool) {
+	entries, err := reader.GetPortStormControls(ctx)
 	if err != nil {
 		diags.AddError("Unable to read storm-control settings", err.Error())
-		return portStormControlResourceModel{}, false, diags
+		return portStormControlResourceModel{}, false
 	}
 
 	for _, entry := range entries {
@@ -220,7 +150,7 @@ func (r *portStormControlResource) readStormControl(ctx context.Context, portID 
 		stormTypes, stormTypeDiags := stormTypeSetFromValues(ctx, entry.StormTypes)
 		diags.Append(stormTypeDiags...)
 		if diags.HasError() {
-			return portStormControlResourceModel{}, false, diags
+			return portStormControlResourceModel{}, false
 		}
 
 		rate := entry.RateKbps
@@ -234,8 +164,8 @@ func (r *portStormControlResource) readStormControl(ctx context.Context, portID 
 			Enabled:    types.BoolValue(entry.Enabled),
 			RateKbps:   types.Int64Value(int64(rate)),
 			StormTypes: stormTypes,
-		}, true, diags
+		}, true
 	}
 
-	return portStormControlResourceModel{}, false, diags
+	return portStormControlResourceModel{}, false
 }

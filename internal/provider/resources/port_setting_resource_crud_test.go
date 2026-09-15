@@ -4,9 +4,9 @@ package resources
 // seam. Pinned bug classes: (1) Read drift mapping from the backup (cfg
 // enabled/flow-control + speed from the capability decode), (2) Create happy
 // path with exactly one recorded UpdatePortSettings whose pointer args carry
-// the planned values, (3) ImportState: not implemented on this resource (no
-// import pseudo-code class), (4) domain validation (port id, speed enum
-// 1-6, flow control 0-1) before any write.
+// the planned values, (3) ImportState: the importDisabled shape rejects any
+// ID with a diagnostic (pinned in base_guards_test.go), (4) domain
+// validation (port id, speed enum 1-6, flow control 0-1) before any write.
 
 import (
 	"context"
@@ -30,7 +30,7 @@ func TestPortSettingReadMapsConfigBackupToState(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetPorts([]model.Port{{ID: 3, Enabled: false, SpeedConfig: 5, FlowControlConfig: 0}})
 
-	settingResource := &portSettingResource{}
+	settingResource := NewPortSettingResource()
 	configureTestResource(t, settingResource, fake)
 
 	stale := crudState(t, settingResource, map[string]tftypesValue{
@@ -61,7 +61,7 @@ func TestPortSettingReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: surface the snapshot error, keep state untouched.
-	failingResource := &portSettingResource{}
+	failingResource := NewPortSettingResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -88,7 +88,7 @@ func TestPortSettingCreateRecordsOneUpdatePortSettings(t *testing.T) {
 		FlowControlConfig: 1,
 	}})
 
-	settingResource := &portSettingResource{}
+	settingResource := NewPortSettingResource()
 	configureTestResource(t, settingResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, settingResource)}
@@ -154,7 +154,7 @@ func TestPortSettingUpdateSkipsUnchangedFields(t *testing.T) {
 		FlowControlConfig: 1,
 	}})
 
-	settingResource := &portSettingResource{}
+	settingResource := NewPortSettingResource()
 	configureTestResource(t, settingResource, fake)
 
 	prior := crudState(t, settingResource, planValues)
@@ -198,7 +198,7 @@ func TestPortSettingValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake := fakeclient.New()
 			fake.FailMethod(fakeclient.MethodUpdatePortSettings, injected)
 
-			settingResource := &portSettingResource{}
+			settingResource := NewPortSettingResource()
 			configureTestResource(t, settingResource, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, settingResource)}

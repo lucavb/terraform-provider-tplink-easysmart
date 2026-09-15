@@ -4,7 +4,9 @@ package resources
 // Pinned bug classes: (1) Read drift mapping from the binary config backup
 // (diff-confirmed PVID table) and failed-backup behavior, (2) Create happy
 // path with exactly one recorded SetPortPVID, (3) ImportState id handling,
-// (4) domain validation (PVID range, VLAN existence) before any write.
+// (4) domain validation (PVID range, VLAN existence) before any write, (5)
+// nil-hook Delete (no switch-side PVID delete: zero recorded writes) and
+// vanished-port removal on Read.
 
 import (
 	"context"
@@ -26,7 +28,7 @@ func TestPortPVIDReadMapsConfigBackupToState(t *testing.T) {
 	fake := fakeclient.New()
 	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
 
-	pvidResource := &portPVIDResource{}
+	pvidResource := NewPortPVIDResource()
 	configureTestResource(t, pvidResource, fake)
 
 	stale := crudState(t, pvidResource, map[string]tftypesValue{
@@ -55,7 +57,7 @@ func TestPortPVIDReadMapsConfigBackupToState(t *testing.T) {
 	}
 
 	// Failure path: the snapshot error must surface and not overwrite state.
-	failingResource := &portPVIDResource{}
+	failingResource := NewPortPVIDResource()
 	failingFake := fakeclient.New()
 	failingFake.FailSnapshot(errors.New("switch unreachable"))
 	configureTestResource(t, failingResource, failingFake)
@@ -71,6 +73,70 @@ func TestPortPVIDReadMapsConfigBackupToState(t *testing.T) {
 	}
 }
 
+// TestPortPVIDReadRemovesStateWhenPortVanished pins base.go's silent-removal
+// contract: a stale port_id absent from the canned PVID table must
+// RemoveResource without any diagnostic.
+func TestPortPVIDReadRemovesStateWhenPortVanished(t *testing.T) {
+	ctx := context.Background()
+
+	// The canned PVID table no longer contains the state's port 9.
+	fake := fakeclient.New()
+	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
+
+	pvidResource := NewPortPVIDResource()
+	configureTestResource(t, pvidResource, fake)
+
+	stale := crudState(t, pvidResource, map[string]tftypesValue{
+		"id":      attrString("9"),
+		"port_id": attrNumber(9),
+		"pvid":    attrNumber(10),
+	})
+	response := &resource.ReadResponse{State: stale}
+
+	pvidResource.Read(ctx, resource.ReadRequest{State: stale}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Read() diagnostics = %v, want silent resource removal", response.Diagnostics)
+	}
+	// RemoveResource replaces the raw value with a null object: a bare null
+	// value, distinct from the all-null-attributes object crudNullState
+	// builds for pre-apply states.
+	if !response.State.Raw.IsNull() {
+		t.Errorf("Read() kept state for the vanished port: %v, want the resource removed", response.State.Raw)
+	}
+}
+
+// TestPortPVIDDeleteIsStateOnlyWithoutSwitchWrites pins the nil delete hook:
+// the resource has no switch-side delete, so Delete must return early with
+// no diagnostics and zero recorded write calls.
+func TestPortPVIDDeleteIsStateOnlyWithoutSwitchWrites(t *testing.T) {
+	ctx := context.Background()
+
+	// Canned world present on purpose: with a buggy hook, a delete write
+	// against the switch would surface here as a recorded write.
+	fake := fakeclient.New()
+	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
+
+	pvidResource := NewPortPVIDResource()
+	configureTestResource(t, pvidResource, fake)
+
+	response := &resource.DeleteResponse{}
+	pvidResource.Delete(ctx, resource.DeleteRequest{
+		State: crudState(t, pvidResource, map[string]tftypesValue{
+			"id":      attrString("3"),
+			"port_id": attrNumber(3),
+			"pvid":    attrNumber(10),
+		}),
+	}, response)
+
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Delete() diagnostics: %v", response.Diagnostics)
+	}
+	if got := len(fake.Writes()); got != 0 {
+		t.Fatalf("len(fake.Writes()) = %d, want 0: port PVID delete is state-only (nil delete hook)", got)
+	}
+}
+
 func TestPortPVIDCreateRecordsOneSetPortPVID(t *testing.T) {
 	ctx := context.Background()
 
@@ -78,7 +144,7 @@ func TestPortPVIDCreateRecordsOneSetPortPVID(t *testing.T) {
 	fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
 	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
 
-	pvidResource := &portPVIDResource{}
+	pvidResource := NewPortPVIDResource()
 	configureTestResource(t, pvidResource, fake)
 
 	response := &resource.CreateResponse{State: crudNullState(t, pvidResource)}
@@ -112,7 +178,7 @@ func TestPortPVIDCreateRecordsOneSetPortPVID(t *testing.T) {
 func TestPortPVIDImportState(t *testing.T) {
 	ctx := context.Background()
 
-	pvidResource := &portPVIDResource{}
+	pvidResource := NewPortPVIDResource().(resource.ResourceWithImportState)
 	configureTestResource(t, pvidResource, fakeclient.New())
 
 	tests := []struct {
@@ -197,7 +263,7 @@ func TestPortPVIDValidationRejectsBeforeAnyWrite(t *testing.T) {
 			fake.FailMethod(fakeclient.MethodSetPortPVID, injected)
 			fake.SetVLANTable(test.vlanTable)
 
-			pvidResource := &portPVIDResource{}
+			pvidResource := NewPortPVIDResource()
 			configureTestResource(t, pvidResource, fake)
 
 			response := &resource.CreateResponse{State: crudNullState(t, pvidResource)}

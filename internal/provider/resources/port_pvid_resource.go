@@ -14,16 +14,6 @@ import (
 	"github.com/lucavb/terraform-provider-tplink-easysmart/internal/client/state"
 )
 
-var (
-	_ resource.Resource                = (*portPVIDResource)(nil)
-	_ resource.ResourceWithConfigure   = (*portPVIDResource)(nil)
-	_ resource.ResourceWithImportState = (*portPVIDResource)(nil)
-)
-
-type portPVIDResource struct {
-	client client.Client
-}
-
 type portPVIDResourceModel struct {
 	ID     types.String `tfsdk:"id"`
 	PortID types.Int64  `tfsdk:"port_id"`
@@ -31,15 +21,12 @@ type portPVIDResourceModel struct {
 }
 
 func NewPortPVIDResource() resource.Resource {
-	return &portPVIDResource{}
+	return &resourceBase[portPVIDResourceModel]{spec: portPVIDSpec}
 }
 
-func (r *portPVIDResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_port_pvid"
-}
-
-func (r *portPVIDResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = resourceschema.Schema{
+var portPVIDSpec = resourceSpec[portPVIDResourceModel]{
+	typeNameSuffix: "port_pvid",
+	schema: resourceschema.Schema{
 		Description: "Manage the 802.1Q PVID for one switch port.",
 		Attributes: map[string]resourceschema.Attribute{
 			"id": resourceschema.StringAttribute{
@@ -55,95 +42,21 @@ func (r *portPVIDResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Description: "Existing VLAN ID assigned as the port PVID. The VLAN must already exist on the switch.",
 			},
 		},
-	}
+	},
+	apply:  applyPortPVID,
+	read:   readPortPVIDRow,
+	delete: nil,
+	importSpec: resourceImportSpec{
+		shape:          importNumeric,
+		attr:           "port_id",
+		min:            1,
+		invalidSummary: "Invalid port ID",
+		invalidDetail:  "port_id must be greater than zero.",
+	},
+	driftFromSnapshot: true,
 }
 
-func (r *portPVIDResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.client = configureClient(req, resp)
-}
-
-func (r *portPVIDResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan portPVIDResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portPVIDResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	// Drift read policy (ADR-0001): serve from the verified config-backup
-	// snapshot via the unified read seam (Snapshot → state.Reader). Errors
-	// surface as diagnostics; never silently fall back to the live pages.
-	var current portPVIDResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	reader, err := r.client.Snapshot(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to read config backup", err.Error())
-		return
-	}
-
-	refreshed, found, diags := r.readPortPVID(ctx, reader, current.PortID.ValueInt64())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !found {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
-}
-
-func (r *portPVIDResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan portPVIDResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	state, ok := r.apply(ctx, plan, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *portPVIDResource) Delete(_ context.Context, _ resource.DeleteRequest, _ *resource.DeleteResponse) {
-}
-
-func (r *portPVIDResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	portID, ok := parseImportID(req.ID, "port_id", &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	if portID < 1 {
-		resp.Diagnostics.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("port_id"), portID)...)
-}
-
-func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel, diags *diag.Diagnostics) (portPVIDResourceModel, bool) {
-	if r.client == nil {
-		diags.AddError("Unconfigured resource client", "The provider client was not configured.")
-		return portPVIDResourceModel{}, false
-	}
-
+func applyPortPVID(ctx context.Context, cli client.Client, _ portPVIDResourceModel, plan portPVIDResourceModel, diags *diag.Diagnostics) (portPVIDResourceModel, bool) {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
@@ -156,7 +69,7 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 		return portPVIDResourceModel{}, false
 	}
 
-	table, err := r.client.GetVLANs(ctx)
+	table, err := cli.GetVLANs(ctx)
 	if err != nil {
 		diags.AddError("Unable to validate VLAN table", err.Error())
 		return portPVIDResourceModel{}, false
@@ -174,15 +87,14 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 		return portPVIDResourceModel{}, false
 	}
 
-	if err := r.client.SetPortPVID(ctx, int(portID), int(pvid)); err != nil {
+	if err := cli.SetPortPVID(ctx, int(portID), int(pvid)); err != nil {
 		diags.AddError("Unable to apply port PVID", err.Error())
 		return portPVIDResourceModel{}, false
 	}
 
 	// Post-apply refresh: live pages by policy (flash-commit timing,
 	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found, refreshDiags := r.readPortPVID(ctx, r.client, portID)
-	diags.Append(refreshDiags...)
+	refreshed, found := scanPortPVID(ctx, cli, portID, diags)
 	if diags.HasError() {
 		return portPVIDResourceModel{}, false
 	}
@@ -194,18 +106,20 @@ func (r *portPVIDResource) apply(ctx context.Context, plan portPVIDResourceModel
 	return refreshed, true
 }
 
-// readPortPVID refreshes one port's PVID from a state.Reader: from the
+// readPortPVIDRow refreshes one port's PVID from a state.Reader: from the
 // snapshot on the drift path (Read), and from the live PVID page on the
 // post-apply refresh path (apply passes the client itself, which satisfies
 // state.Reader via the embedded seam). Found/not-found semantics are
 // identical on both paths.
-func (r *portPVIDResource) readPortPVID(ctx context.Context, reader state.Reader, portID int64) (portPVIDResourceModel, bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
+func readPortPVIDRow(ctx context.Context, reader state.Reader, current portPVIDResourceModel, diags *diag.Diagnostics) (portPVIDResourceModel, bool) {
+	return scanPortPVID(ctx, reader, current.PortID.ValueInt64(), diags)
+}
 
+func scanPortPVID(ctx context.Context, reader state.Reader, portID int64, diags *diag.Diagnostics) (portPVIDResourceModel, bool) {
 	pvids, err := reader.GetPVIDs(ctx)
 	if err != nil {
 		diags.AddError("Unable to read port PVIDs", err.Error())
-		return portPVIDResourceModel{}, false, diags
+		return portPVIDResourceModel{}, false
 	}
 
 	for _, entry := range pvids {
@@ -216,8 +130,8 @@ func (r *portPVIDResource) readPortPVID(ctx context.Context, reader state.Reader
 			ID:     stringifyID(portID),
 			PortID: types.Int64Value(portID),
 			PVID:   types.Int64Value(int64(entry.PVID)),
-		}, true, diags
+		}, true
 	}
 
-	return portPVIDResourceModel{}, false, diags
+	return portPVIDResourceModel{}, false
 }
