@@ -33,10 +33,10 @@ import (
 // carries the client and the shared VLAN mutation lock, and Configure copies
 // both into the resource, so resource instances created from the same
 // providerdata.Data share one mutationMu.
-func configuredVLANResource(t *testing.T, providerData *providerdata.Data) *vlan8021qResource {
+func configuredVLANResource(t *testing.T, providerData *providerdata.Data) *resourceBase[vlan8021qResourceModel] {
 	t.Helper()
 
-	vlanResource := NewVLAN8021QResource().(*vlan8021qResource)
+	vlanResource := NewVLAN8021QResource().(*resourceBase[vlan8021qResourceModel])
 	response := &resource.ConfigureResponse{}
 	vlanResource.Configure(context.Background(), resource.ConfigureRequest{ProviderData: providerData}, response)
 	if response.Diagnostics.HasError() {

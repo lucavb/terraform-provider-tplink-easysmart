@@ -43,36 +43,38 @@ var portPVIDSpec = resourceSpec[portPVIDResourceModel]{
 			},
 		},
 	},
-	apply:  applyPortPVID,
-	read:   readPortPVIDRow,
-	delete: nil,
-	importSpec: resourceImportSpec{
-		shape:          importNumeric,
-		attr:           "port_id",
-		min:            1,
-		invalidSummary: "Invalid port ID",
-		invalidDetail:  "port_id must be greater than zero.",
+	apply: applyPortPVID,
+	read:  readPortPVIDRow,
+	// notFoundAfterApply supplies the apply-refresh texts: the write
+	// succeeded but the refreshed PVID table does not show the port yet.
+	notFoundAfterApply: func(plan portPVIDResourceModel) (string, string) {
+		portID := plan.PortID.ValueInt64()
+		return "Unable to refresh port PVID", fmt.Sprintf("Port %d was not found after apply.", portID)
 	},
+	delete: nil,
+	importSpec: numericImportSpec("port_id", 1, 0,
+		"Invalid port ID",
+		"port_id must be greater than zero."),
 	driftFromSnapshot: true,
 }
 
-func applyPortPVID(ctx context.Context, cli client.Client, _ portPVIDResourceModel, plan portPVIDResourceModel, diags *diag.Diagnostics) (portPVIDResourceModel, bool) {
+func applyPortPVID(ctx context.Context, cli client.Client, _ portPVIDResourceModel, plan portPVIDResourceModel, diags *diag.Diagnostics) bool {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return portPVIDResourceModel{}, false
+		return false
 	}
 
 	pvid := plan.PVID.ValueInt64()
 	if pvid < 1 || pvid > 4094 {
 		diags.AddAttributeError(path.Root("pvid"), "Invalid PVID", "pvid must be in the range 1-4094.")
-		return portPVIDResourceModel{}, false
+		return false
 	}
 
 	table, err := cli.GetVLANs(ctx)
 	if err != nil {
 		diags.AddError("Unable to validate VLAN table", err.Error())
-		return portPVIDResourceModel{}, false
+		return false
 	}
 
 	foundVLAN := false
@@ -84,26 +86,15 @@ func applyPortPVID(ctx context.Context, cli client.Client, _ portPVIDResourceMod
 	}
 	if !foundVLAN {
 		diags.AddError("Missing VLAN for PVID", fmt.Sprintf("VLAN %d does not exist on the switch.", pvid))
-		return portPVIDResourceModel{}, false
+		return false
 	}
 
 	if err := cli.SetPortPVID(ctx, int(portID), int(pvid)); err != nil {
 		diags.AddError("Unable to apply port PVID", err.Error())
-		return portPVIDResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found := scanPortPVID(ctx, cli, portID, diags)
-	if diags.HasError() {
-		return portPVIDResourceModel{}, false
-	}
-	if !found {
-		diags.AddError("Unable to refresh port PVID", fmt.Sprintf("Port %d was not found after apply.", portID))
-		return portPVIDResourceModel{}, false
-	}
-
-	return refreshed, true
+	return true
 }
 
 // readPortPVIDRow refreshes one port's PVID from a state.Reader: from the

@@ -47,59 +47,50 @@ var lagSpec = resourceSpec[lagResourceModel]{
 	},
 	apply: applyLAG,
 	read:  readLAGRow,
+	// notFoundAfterApply supplies the apply-refresh texts: the write
+	// succeeded but the refreshed LAG page does not show the group yet.
+	notFoundAfterApply: func(plan lagResourceModel) (string, string) {
+		groupID := plan.GroupID.ValueInt64()
+		return "Unable to refresh LAG", fmt.Sprintf("LAG group %d was not found after apply.", groupID)
+	},
 	delete: func(ctx context.Context, cli client.Client, current lagResourceModel, diags *diag.Diagnostics) {
 		if err := cli.DeleteLAG(ctx, int(current.GroupID.ValueInt64())); err != nil {
 			diags.AddError("Unable to delete LAG", err.Error())
 		}
 	},
-	importSpec: resourceImportSpec{
-		shape:          importNumeric,
-		attr:           "group_id",
-		min:            1,
-		invalidSummary: "Invalid group ID",
-		invalidDetail:  "group_id must be greater than zero.",
-	},
+	importSpec: numericImportSpec("group_id", 1, 0,
+		"Invalid group ID",
+		"group_id must be greater than zero."),
 	// LAG data does not exist in the binary backup at all, so drift reads
 	// are fully live per ADR-0001.
 	driftFromSnapshot: false,
 }
 
-func applyLAG(ctx context.Context, cli client.Client, _ lagResourceModel, plan lagResourceModel, diags *diag.Diagnostics) (lagResourceModel, bool) {
+func applyLAG(ctx context.Context, cli client.Client, _ lagResourceModel, plan lagResourceModel, diags *diag.Diagnostics) bool {
 	groupID := plan.GroupID.ValueInt64()
 	if groupID < 1 {
 		diags.AddAttributeError(path.Root("group_id"), "Invalid group ID", "group_id must be greater than zero.")
-		return lagResourceModel{}, false
+		return false
 	}
 
 	ports, portDiags := intsFromSet(ctx, plan.Ports)
 	diags.Append(portDiags...)
 	if diags.HasError() {
-		return lagResourceModel{}, false
+		return false
 	}
 	ports = normalize.NormalizePorts(ports)
 
 	if len(ports) < 2 {
 		diags.AddAttributeError(path.Root("ports"), "Invalid LAG ports", "At least two ports must be selected for a LAG.")
-		return lagResourceModel{}, false
+		return false
 	}
 
 	if err := cli.UpsertLAG(ctx, int(groupID), ports); err != nil {
 		diags.AddError("Unable to apply LAG settings", err.Error())
-		return lagResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found := scanLAG(ctx, cli, groupID, diags)
-	if diags.HasError() {
-		return lagResourceModel{}, false
-	}
-	if !found {
-		diags.AddError("Unable to refresh LAG", fmt.Sprintf("LAG group %d was not found after apply.", groupID))
-		return lagResourceModel{}, false
-	}
-
-	return refreshed, true
+	return true
 }
 
 // readLAGRow refreshes one LAG group from a state.Reader. LAG is fully live

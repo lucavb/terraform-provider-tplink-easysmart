@@ -41,16 +41,13 @@ var qosModeSpec = resourceSpec[qosModeResourceModel]{
 	apply:  applyQoSMode,
 	read:   readQoSModeRow,
 	delete: nil,
-	importSpec: resourceImportSpec{
-		shape:           importConstant,
-		constantID:      qosModeID,
-		constantSummary: "Invalid import identifier",
-		constantDetail:  fmt.Sprintf("Expected import ID %q for qos_mode, got %%q.", qosModeID),
-	},
+	importSpec: constantImportSpec(qosModeID,
+		"Invalid import identifier",
+		fmt.Sprintf("Expected import ID %q for qos_mode, got %%q.", qosModeID)),
 	driftFromSnapshot: true,
 }
 
-func applyQoSMode(ctx context.Context, cli client.Client, _ qosModeResourceModel, plan qosModeResourceModel, diags *diag.Diagnostics) (qosModeResourceModel, bool) {
+func applyQoSMode(ctx context.Context, cli client.Client, _ qosModeResourceModel, plan qosModeResourceModel, diags *diag.Diagnostics) bool {
 	mode, ok := qosModeValue(plan.Mode.ValueString())
 	if !ok {
 		diags.AddAttributeError(
@@ -58,21 +55,15 @@ func applyQoSMode(ctx context.Context, cli client.Client, _ qosModeResourceModel
 			"Invalid QoS mode",
 			fmt.Sprintf("mode must be one of %q, %q, or %q.", "port_based", "dot1p_based", "dscp_dot1p_based"),
 		)
-		return qosModeResourceModel{}, false
+		return false
 	}
 
 	if err := cli.UpdateQoSMode(ctx, mode); err != nil {
 		diags.AddError("Unable to apply QoS mode", err.Error())
-		return qosModeResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, ok := readQoSModeRow(ctx, cli, plan, diags)
-	if !ok {
-		return qosModeResourceModel{}, false
-	}
-	return refreshed, true
+	return true
 }
 
 // readQoSModeRow refreshes the QoS mode from a state.Reader: from the

@@ -15,7 +15,7 @@ import (
 )
 
 func TestVLANValidateConfigRejectsUnsupportedNames(t *testing.T) {
-	vlanResource := NewVLAN8021QResource().(*vlan8021qResource)
+	vlanResource := NewVLAN8021QResource().(*resourceBase[vlan8021qResourceModel])
 	tests := []struct {
 		name     string
 		vlanName string
@@ -45,10 +45,10 @@ func TestVLANValidateConfigRejectsUnsupportedNames(t *testing.T) {
 func TestVLANResourcesShareMutationLock(t *testing.T) {
 	ctx := context.Background()
 	providerData := &providerdata.Data{}
-	first := NewVLAN8021QResource().(*vlan8021qResource)
-	second := NewVLAN8021QResource().(*vlan8021qResource)
+	first := NewVLAN8021QResource().(*resourceBase[vlan8021qResourceModel])
+	second := NewVLAN8021QResource().(*resourceBase[vlan8021qResourceModel])
 
-	for _, vlanResource := range []*vlan8021qResource{first, second} {
+	for _, vlanResource := range []*resourceBase[vlan8021qResourceModel]{first, second} {
 		response := resource.ConfigureResponse{}
 		vlanResource.Configure(ctx, resource.ConfigureRequest{ProviderData: providerData}, &response)
 		if response.Diagnostics.HasError() {
@@ -83,7 +83,7 @@ func TestVLANResourcesShareMutationLock(t *testing.T) {
 	}
 }
 
-func vlanConfig(t *testing.T, vlanResource *vlan8021qResource, name string) tfsdk.Config {
+func vlanConfig(t *testing.T, vlanResource *resourceBase[vlan8021qResourceModel], name string) tfsdk.Config {
 	t.Helper()
 
 	schemaResponse := resource.SchemaResponse{}

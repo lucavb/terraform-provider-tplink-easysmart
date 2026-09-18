@@ -54,16 +54,18 @@ var portStormControlSpec = resourceSpec[portStormControlResourceModel]{
 			},
 		},
 	},
-	apply:  applyPortStormControl,
-	read:   readPortStormControlRow,
-	delete: nil,
-	importSpec: resourceImportSpec{
-		shape:          importNumeric,
-		attr:           "port_id",
-		min:            1,
-		invalidSummary: "Invalid port ID",
-		invalidDetail:  "port_id must be greater than zero.",
+	apply: applyPortStormControl,
+	read:  readPortStormControlRow,
+	// notFoundAfterApply supplies the apply-refresh texts: the write
+	// succeeded but the refreshed storm page does not show the port yet.
+	notFoundAfterApply: func(plan portStormControlResourceModel) (string, string) {
+		portID := plan.PortID.ValueInt64()
+		return "Unable to refresh storm control", fmt.Sprintf("Port %d was not found after apply.", portID)
 	},
+	delete: nil,
+	importSpec: numericImportSpec("port_id", 1, 0,
+		"Invalid port ID",
+		"port_id must be greater than zero."),
 	// Deliberately FULLY .htm-based, unlike the other cfg-rebound resources
 	// (ADR-0001): the cfg storm-rate array at 0x98 is live-poke-proven
 	// MULTICAST-ONLY, and UL/Broadcast storm rates are absent from the cfg
@@ -73,17 +75,17 @@ var portStormControlSpec = resourceSpec[portStormControlResourceModel]{
 	driftFromSnapshot: false,
 }
 
-func applyPortStormControl(ctx context.Context, cli client.Client, _ portStormControlResourceModel, plan portStormControlResourceModel, diags *diag.Diagnostics) (portStormControlResourceModel, bool) {
+func applyPortStormControl(ctx context.Context, cli client.Client, _ portStormControlResourceModel, plan portStormControlResourceModel, diags *diag.Diagnostics) bool {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return portStormControlResourceModel{}, false
+		return false
 	}
 
 	stormTypes, stormTypeDiags := stormTypeValuesFromSet(ctx, plan.StormTypes, "storm_types")
 	diags.Append(stormTypeDiags...)
 	if diags.HasError() {
-		return portStormControlResourceModel{}, false
+		return false
 	}
 
 	enabled := plan.Enabled.ValueBool()
@@ -91,40 +93,29 @@ func applyPortStormControl(ctx context.Context, cli client.Client, _ portStormCo
 	if enabled {
 		if rate < 1 || rate > 1000000 {
 			diags.AddAttributeError(path.Root("rate_kbps"), "Invalid storm-control rate", "rate_kbps must be in the range 1-1000000 when enabled is true.")
-			return portStormControlResourceModel{}, false
+			return false
 		}
 		if len(stormTypes) == 0 {
 			diags.AddAttributeError(path.Root("storm_types"), "Missing storm types", "storm_types must contain at least one entry when enabled is true.")
-			return portStormControlResourceModel{}, false
+			return false
 		}
 	} else {
 		if rate != 0 {
 			diags.AddAttributeError(path.Root("rate_kbps"), "Invalid disabled storm-control rate", "rate_kbps must be 0 when enabled is false.")
-			return portStormControlResourceModel{}, false
+			return false
 		}
 		if len(stormTypes) != 0 {
 			diags.AddAttributeError(path.Root("storm_types"), "Invalid disabled storm types", "storm_types must be empty when enabled is false.")
-			return portStormControlResourceModel{}, false
+			return false
 		}
 	}
 
 	if err := cli.SetPortStormControl(ctx, int(portID), enabled, int(rate), stormTypes); err != nil {
 		diags.AddError("Unable to apply storm control", err.Error())
-		return portStormControlResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found := scanPortStormControl(ctx, cli, portID, diags)
-	if diags.HasError() {
-		return portStormControlResourceModel{}, false
-	}
-	if !found {
-		diags.AddError("Unable to refresh storm control", fmt.Sprintf("Port %d was not found after apply.", portID))
-		return portStormControlResourceModel{}, false
-	}
-
-	return refreshed, true
+	return true
 }
 
 // readPortStormControlRow refreshes one port's storm-control state from a

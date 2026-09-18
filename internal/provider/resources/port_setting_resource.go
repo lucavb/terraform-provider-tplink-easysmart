@@ -53,30 +53,36 @@ var portSettingSpec = resourceSpec[portSettingResourceModel]{
 			},
 		},
 	},
-	apply:             applyPortSetting,
-	read:              readPortSettingRow,
+	apply: applyPortSetting,
+	read:  readPortSettingRow,
+	// notFoundAfterApply supplies the apply-refresh texts: the write
+	// succeeded but the refreshed port list does not show the port yet.
+	notFoundAfterApply: func(plan portSettingResourceModel) (string, string) {
+		portID := plan.PortID.ValueInt64()
+		return "Unable to refresh port settings", fmt.Sprintf("Port %d was not found after apply.", portID)
+	},
 	delete:            nil,
 	importSpec:        resourceImportSpec{shape: importDisabled},
 	driftFromSnapshot: true,
 }
 
-func applyPortSetting(ctx context.Context, cli client.Client, prior portSettingResourceModel, plan portSettingResourceModel, diags *diag.Diagnostics) (portSettingResourceModel, bool) {
+func applyPortSetting(ctx context.Context, cli client.Client, prior portSettingResourceModel, plan portSettingResourceModel, diags *diag.Diagnostics) bool {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return portSettingResourceModel{}, false
+		return false
 	}
 
 	speed := int(plan.SpeedConfig.ValueInt64())
 	if speed < 1 || speed > 6 {
 		diags.AddAttributeError(path.Root("speed_config"), "Invalid speed_config", "speed_config must be one of the observed device enum values 1-6.")
-		return portSettingResourceModel{}, false
+		return false
 	}
 
 	flow := int(plan.FlowControlConfig.ValueInt64())
 	if flow < 0 || flow > 1 {
 		diags.AddAttributeError(path.Root("flow_control_config"), "Invalid flow_control_config", "flow_control_config must be 0 or 1.")
-		return portSettingResourceModel{}, false
+		return false
 	}
 
 	var enabledArg *bool
@@ -96,21 +102,10 @@ func applyPortSetting(ctx context.Context, cli client.Client, prior portSettingR
 
 	if err := cli.UpdatePortSettings(ctx, int(portID), enabledArg, speedArg, flowArg); err != nil {
 		diags.AddError("Unable to apply port settings", err.Error())
-		return portSettingResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found := scanPortSetting(ctx, cli, portID, diags)
-	if diags.HasError() {
-		return portSettingResourceModel{}, false
-	}
-	if !found {
-		diags.AddError("Unable to refresh port settings", fmt.Sprintf("Port %d was not found after apply.", portID))
-		return portSettingResourceModel{}, false
-	}
-
-	return refreshed, true
+	return true
 }
 
 // readPortSettingRow refreshes one port from a state.Reader, which the seam

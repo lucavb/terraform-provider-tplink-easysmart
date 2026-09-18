@@ -54,3 +54,37 @@ which keeps each file self-contained and is what most providers do.
 - The base is the provider layer's single expression point of the
   ADR-0001 read policy; changing that policy changes one branch, not nine
   Read bodies.
+
+## Addendum — 2026-09-18: the base owns the apply-refresh; validation parameterized
+
+The 2026-09-18 architecture review found the drift half of the ADR-0001 read
+policy centralized in the base's `driftFromSnapshot` branch while the refresh
+half was copy-pasted into all nine apply hooks (~11 lines each, comments
+included), and the ValidateConfig deviation remained the one unparameterized
+fork — a custom struct existing solely to carry it. Both are absorbed into
+the envelope:
+
+- Apply hooks are write-only: `apply func(ctx, cli, prior, plan, diags) bool`.
+  After a successful write, `resourceBase` runs the apply-refresh itself: it
+  calls the resource's `read` hook against the live client (which satisfies
+  `state.Reader` via the embedded seam) and emits the not-found diagnostic on
+  vanish. The base is therefore the single expression point of BOTH halves of
+  the ADR-0001 read policy — the consequence bullet above promised that for
+  the drift half only; it now holds for the refresh half too.
+- `found=false` from a read hook has two base-owned interpretations: a silent
+  `RemoveResource` on the drift path (unchanged), and an error on the
+  apply-refresh path. Keyed resources supply their verbatim texts via the
+  spec's `notFoundAfterApply(plan) (summary, detail)`; singletons (whose
+  reads always report found) set none, and the base falls back to a generic
+  diagnostic if that invariant is ever broken. Hooks stay silent on both
+  paths.
+- Validation is parameterized: `resourceSpec.validate` is a model-typed hook,
+  and `resourceBase` implements `ResourceWithValidateConfig` for all nine
+  resources. The decision bullet "the framework never calls validation for
+  the other eight" is superseded: the framework now calls a no-op dispatch
+  for the eight resources whose hook is nil. The VLAN resource's custom
+  struct is deleted; all nine resources are bare `resourceBase[T]` values.
+- Scope guard: hooks still own domain validation-before-write inside apply;
+  the apply-refresh has no per-resource escape hatch — all nine refresh
+  identically, so none is needed. Parameterize on the first real deviation,
+  per this ADR's pattern.

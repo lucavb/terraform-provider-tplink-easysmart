@@ -47,28 +47,19 @@ var igmpSnoopingSpec = resourceSpec[igmpSnoopingResourceModel]{
 	apply:  applyIGMPSnooping,
 	read:   readIGMPSnoopingRow,
 	delete: nil,
-	importSpec: resourceImportSpec{
-		shape:           importConstant,
-		constantID:      igmpSnoopingID,
-		constantSummary: "Invalid import identifier",
-		constantDetail:  fmt.Sprintf("Expected import ID %q for igmp_snooping, got %%q.", igmpSnoopingID),
-	},
+	importSpec: constantImportSpec(igmpSnoopingID,
+		"Invalid import identifier",
+		fmt.Sprintf("Expected import ID %q for igmp_snooping, got %%q.", igmpSnoopingID)),
 	driftFromSnapshot: true,
 }
 
-func applyIGMPSnooping(ctx context.Context, cli client.Client, _ igmpSnoopingResourceModel, plan igmpSnoopingResourceModel, diags *diag.Diagnostics) (igmpSnoopingResourceModel, bool) {
+func applyIGMPSnooping(ctx context.Context, cli client.Client, _ igmpSnoopingResourceModel, plan igmpSnoopingResourceModel, diags *diag.Diagnostics) bool {
 	if err := cli.UpdateIGMPSnooping(ctx, plan.Enabled.ValueBool(), plan.ReportMessageSuppression.ValueBool()); err != nil {
 		diags.AddError("Unable to apply IGMP snooping settings", err.Error())
-		return igmpSnoopingResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, ok := readIGMPSnoopingRow(ctx, cli, plan, diags)
-	if !ok {
-		return igmpSnoopingResourceModel{}, false
-	}
-	return refreshed, true
+	return true
 }
 
 // readIGMPSnoopingRow refreshes the IGMP snooping settings from a

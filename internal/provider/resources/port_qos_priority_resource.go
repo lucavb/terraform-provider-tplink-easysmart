@@ -43,49 +43,40 @@ var portQoSPrioritySpec = resourceSpec[portQoSPriorityResourceModel]{
 			},
 		},
 	},
-	apply:  applyPortQoSPriority,
-	read:   readPortQoSPriorityRow,
-	delete: nil,
-	importSpec: resourceImportSpec{
-		shape:          importNumeric,
-		attr:           "port_id",
-		min:            1,
-		invalidSummary: "Invalid port ID",
-		invalidDetail:  "port_id must be greater than zero.",
+	apply: applyPortQoSPriority,
+	read:  readPortQoSPriorityRow,
+	// notFoundAfterApply supplies the apply-refresh texts: the write
+	// succeeded but the refreshed priority table does not show the port yet.
+	notFoundAfterApply: func(plan portQoSPriorityResourceModel) (string, string) {
+		portID := plan.PortID.ValueInt64()
+		return "Unable to refresh port QoS priority", fmt.Sprintf("Port %d was not found after apply.", portID)
 	},
+	delete: nil,
+	importSpec: numericImportSpec("port_id", 1, 0,
+		"Invalid port ID",
+		"port_id must be greater than zero."),
 	driftFromSnapshot: true,
 }
 
-func applyPortQoSPriority(ctx context.Context, cli client.Client, _ portQoSPriorityResourceModel, plan portQoSPriorityResourceModel, diags *diag.Diagnostics) (portQoSPriorityResourceModel, bool) {
+func applyPortQoSPriority(ctx context.Context, cli client.Client, _ portQoSPriorityResourceModel, plan portQoSPriorityResourceModel, diags *diag.Diagnostics) bool {
 	portID := plan.PortID.ValueInt64()
 	if portID < 1 {
 		diags.AddAttributeError(path.Root("port_id"), "Invalid port ID", "port_id must be greater than zero.")
-		return portQoSPriorityResourceModel{}, false
+		return false
 	}
 
 	priority := plan.Priority.ValueInt64()
 	if priority < 1 || priority > 4 {
 		diags.AddAttributeError(path.Root("priority"), "Invalid priority", "priority must be in the range 1-4.")
-		return portQoSPriorityResourceModel{}, false
+		return false
 	}
 
 	if err := cli.SetPortQoSPriority(ctx, int(portID), int(priority)); err != nil {
 		diags.AddError("Unable to apply port QoS priority", err.Error())
-		return portQoSPriorityResourceModel{}, false
+		return false
 	}
 
-	// Post-apply refresh: live pages by policy (flash-commit timing,
-	// ADR-0001); the client satisfies state.Reader via the embedded seam.
-	refreshed, found := scanPortQoSPriority(ctx, cli, portID, diags)
-	if diags.HasError() {
-		return portQoSPriorityResourceModel{}, false
-	}
-	if !found {
-		diags.AddError("Unable to refresh port QoS priority", fmt.Sprintf("Port %d was not found after apply.", portID))
-		return portQoSPriorityResourceModel{}, false
-	}
-
-	return refreshed, true
+	return true
 }
 
 // readPortQoSPriorityRow refreshes one port's QoS priority from a
