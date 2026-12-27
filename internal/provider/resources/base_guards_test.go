@@ -123,6 +123,13 @@ var applyRefreshSpecs = []struct {
 	setup func(fake *fakeclient.Client)
 }{
 	{
+		name:             "vlan_8021q_mode",
+		newResource:      NewVLAN8021QModeResource,
+		planValues:       map[string]tftypesValue{"enabled": attrBool(true)},
+		failMethod:       fakeclient.MethodGetVLANs,
+		readErrorSummary: "Unable to read 802.1Q VLAN mode",
+	},
+	{
 		name:             "vlan_8021q",
 		newResource:      NewVLAN8021QResource,
 		planValues:       map[string]tftypesValue{"vlan_id": attrNumber(42), "name": attrString("office"), "tagged_ports": attrInt64Set(), "untagged_ports": attrInt64Set()},

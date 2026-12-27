@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,11 +183,23 @@ func TestReadManagementIPAndVLANs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetVLANs() error = %v", err)
 	}
+	if !vlans.Enabled {
+		t.Fatal("expected 802.1Q VLAN mode to be enabled")
+	}
 	if len(vlans.VLANs) != 6 {
 		t.Fatalf("unexpected VLAN count = %d", len(vlans.VLANs))
 	}
 	if got := vlans.VLANs[5].TaggedPorts; len(got) == 0 || got[0] != 1 {
 		t.Fatalf("unexpected tagged ports = %#v", got)
+	}
+
+	vlanSetting = strings.Replace(vlanSetting, "state:1", "state:0", 1)
+	vlans, err = switchClient.GetVLANs(ctx)
+	if err != nil {
+		t.Fatalf("GetVLANs() disabled error = %v", err)
+	}
+	if vlans.Enabled {
+		t.Fatal("expected 802.1Q VLAN mode to be disabled")
 	}
 }
 
@@ -270,6 +283,12 @@ func TestWriteQueries(t *testing.T) {
 	if err := switchClient.DeleteVLAN(ctx, 4093); err != nil {
 		t.Fatalf("DeleteVLAN() error = %v", err)
 	}
+	if err := switchClient.SetVLAN8021QEnabled(ctx, false); err != nil {
+		t.Fatalf("SetVLAN8021QEnabled(false) error = %v", err)
+	}
+	if err := switchClient.SetVLAN8021QEnabled(ctx, true); err != nil {
+		t.Fatalf("SetVLAN8021QEnabled(true) error = %v", err)
+	}
 	if err := switchClient.SetPortPVID(ctx, 2, 5); err != nil {
 		t.Fatalf("SetPortPVID() error = %v", err)
 	}
@@ -280,6 +299,8 @@ func TestWriteQueries(t *testing.T) {
 
 	assertPathSeen(t, gotPaths, "/qvlanSet.cgi?qvlan_add=Add%2FModify&selType_1=2&selType_2=0&selType_3=1&selType_4=2&selType_5=2&selType_6=2&selType_7=2&selType_8=2&vid=4093&vname=TfLab")
 	assertPathSeen(t, gotPaths, "/qvlanSet.cgi?qvlan_del=Delete&selVlans=4093")
+	assertPathSeen(t, gotPaths, "/qvlanSet.cgi?qvlan_en=0&qvlan_mode=Apply")
+	assertPathSeen(t, gotPaths, "/qvlanSet.cgi?qvlan_en=1&qvlan_mode=Apply")
 	assertPathSeen(t, gotPaths, "/vlanPvidSet.cgi?pbm=2&pvid=5")
 	assertPathSeen(t, gotPaths, "/port_setting.cgi?apply=Apply&flowcontrol=1&portid=2&speed=7&state=7")
 }

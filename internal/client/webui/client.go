@@ -248,6 +248,20 @@ func (c *Client) DeleteVLAN(ctx context.Context, vlanID int) error {
 	return err
 }
 
+func (c *Client) SetVLAN8021QEnabled(ctx context.Context, enabled bool) error {
+	value := "0"
+	if enabled {
+		value = "1"
+	}
+
+	query := url.Values{
+		"qvlan_en":   []string{value},
+		"qvlan_mode": []string{"Apply"},
+	}
+	_, err := c.doProtectedQuery(ctx, "/qvlanSet.cgi", query)
+	return err
+}
+
 func (c *Client) SetPortPVID(ctx context.Context, portID int, pvid int) error {
 	query := url.Values{
 		"pbm":  []string{fmt.Sprintf("%d", normalize.EncodePortBitmask([]int{portID}))},
