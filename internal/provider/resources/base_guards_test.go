@@ -146,9 +146,9 @@ var applyRefreshSpecs = []struct {
 		readErrorSummary: "Unable to read port PVIDs",
 		notFoundSummary:  "Unable to refresh port PVID",
 		notFoundDetail:   "Port 3 was not found after apply.",
-		// applyPortPVID requires the PVID's VLAN to exist before writing.
+		// applyPortPVID requires 802.1Q mode enabled and the PVID's VLAN to exist before writing.
 		setup: func(fake *fakeclient.Client) {
-			fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
+			fake.SetVLANTable(model.VLANTable{Enabled: true, VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
 		},
 	},
 	{
