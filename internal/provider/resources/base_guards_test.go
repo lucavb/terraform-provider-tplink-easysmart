@@ -123,6 +123,13 @@ var applyRefreshSpecs = []struct {
 	setup func(fake *fakeclient.Client)
 }{
 	{
+		name:             "vlan_8021q_mode",
+		newResource:      NewVLAN8021QModeResource,
+		planValues:       map[string]tftypesValue{"enabled": attrBool(true)},
+		failMethod:       fakeclient.MethodGetVLANs,
+		readErrorSummary: "Unable to read 802.1Q VLAN mode",
+	},
+	{
 		name:             "vlan_8021q",
 		newResource:      NewVLAN8021QResource,
 		planValues:       map[string]tftypesValue{"vlan_id": attrNumber(42), "name": attrString("office"), "tagged_ports": attrInt64Set(), "untagged_ports": attrInt64Set()},
@@ -139,9 +146,9 @@ var applyRefreshSpecs = []struct {
 		readErrorSummary: "Unable to read port PVIDs",
 		notFoundSummary:  "Unable to refresh port PVID",
 		notFoundDetail:   "Port 3 was not found after apply.",
-		// applyPortPVID requires the PVID's VLAN to exist before writing.
+		// applyPortPVID requires 802.1Q mode enabled and the PVID's VLAN to exist before writing.
 		setup: func(fake *fakeclient.Client) {
-			fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
+			fake.SetVLANTable(model.VLANTable{Enabled: true, VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
 		},
 	},
 	{

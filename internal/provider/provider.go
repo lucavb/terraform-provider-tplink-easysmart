@@ -152,6 +152,7 @@ func newHTTPClient(timeout time.Duration) (*http.Client, error) {
 
 func (p *tplinkEasySmartProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
+		providerresources.NewVLAN8021QModeResource,
 		providerresources.NewVLAN8021QResource,
 		providerresources.NewPortPVIDResource,
 		providerresources.NewPortSettingResource,

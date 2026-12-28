@@ -141,7 +141,7 @@ func TestPortPVIDCreateRecordsOneSetPortPVID(t *testing.T) {
 	ctx := context.Background()
 
 	fake := fakeclient.New()
-	fake.SetVLANTable(model.VLANTable{VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
+	fake.SetVLANTable(model.VLANTable{Enabled: true, VLANs: []model.VLAN{{ID: 10, Name: "office"}}})
 	fake.SetPVIDs([]model.PortPVID{{PortID: 3, PVID: 10}})
 
 	pvidResource := NewPortPVIDResource()
@@ -250,8 +250,15 @@ func TestPortPVIDValidationRejectsBeforeAnyWrite(t *testing.T) {
 			wantErrors: []string{"Invalid PVID"},
 		},
 		{
+			name:       "802.1Q VLAN mode disabled",
+			pvid:       10,
+			vlanTable:  model.VLANTable{Enabled: false, VLANs: []model.VLAN{{ID: 10, Name: "office"}}},
+			wantErrors: []string{"802.1Q VLAN mode is disabled"},
+		},
+		{
 			name:       "target VLAN missing",
 			pvid:       10,
+			vlanTable:  model.VLANTable{Enabled: true},
 			wantErrors: []string{"Missing VLAN for PVID"},
 		},
 	}

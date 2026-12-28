@@ -36,6 +36,7 @@ type Client interface {
 	Authenticate(context.Context) error
 	UpsertVLAN(context.Context, int, string, []int, []int) error
 	DeleteVLAN(context.Context, int) error
+	SetVLAN8021QEnabled(context.Context, bool) error
 	SetPortPVID(context.Context, int, int) error
 	UpdatePortSettings(context.Context, int, *bool, *int, *int) error
 	UpdateIGMPSnooping(context.Context, bool, bool) error

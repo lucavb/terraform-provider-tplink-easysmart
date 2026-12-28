@@ -76,6 +76,10 @@ func applyPortPVID(ctx context.Context, cli client.Client, _ portPVIDResourceMod
 		diags.AddError("Unable to validate VLAN table", err.Error())
 		return false
 	}
+	if !table.Enabled {
+		diags.AddError("802.1Q VLAN mode is disabled", "Enable 802.1Q VLAN mode before managing port PVIDs.")
+		return false
+	}
 
 	foundVLAN := false
 	for _, vlan := range table.VLANs {

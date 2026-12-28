@@ -49,6 +49,7 @@ const (
 	MethodGetPortStormControls     = "GetPortStormControls"
 	MethodUpsertVLAN               = "UpsertVLAN"
 	MethodDeleteVLAN               = "DeleteVLAN"
+	MethodSetVLAN8021QEnabled      = "SetVLAN8021QEnabled"
 	MethodSetPortPVID              = "SetPortPVID"
 	MethodUpdatePortSettings       = "UpdatePortSettings"
 	MethodUpdateIGMPSnooping       = "UpdateIGMPSnooping"
@@ -65,6 +66,7 @@ const (
 var writeMethods = map[string]struct{}{
 	MethodUpsertVLAN:              {},
 	MethodDeleteVLAN:              {},
+	MethodSetVLAN8021QEnabled:     {},
 	MethodSetPortPVID:             {},
 	MethodUpdatePortSettings:      {},
 	MethodUpdateIGMPSnooping:      {},
@@ -135,6 +137,9 @@ func (c *Client) FailUpsertVLAN(err error) { c.failMethod(MethodUpsertVLAN, err)
 
 // FailDeleteVLAN makes DeleteVLAN return err, after the call is recorded.
 func (c *Client) FailDeleteVLAN(err error) { c.failMethod(MethodDeleteVLAN, err) }
+
+// FailSetVLAN8021QEnabled makes SetVLAN8021QEnabled return err, after the call is recorded.
+func (c *Client) FailSetVLAN8021QEnabled(err error) { c.failMethod(MethodSetVLAN8021QEnabled, err) }
 
 // FailMethod injects err for any method name, including the exported Method*
 // constants. Use it for methods that have no dedicated FailX wrapper.
@@ -443,6 +448,12 @@ func (c *Client) DeleteVLAN(_ context.Context, vlanID int) error {
 	c.record(MethodDeleteVLAN, vlanID)
 	c.writeGate()
 	return c.injectedError(MethodDeleteVLAN)
+}
+
+func (c *Client) SetVLAN8021QEnabled(_ context.Context, enabled bool) error {
+	c.record(MethodSetVLAN8021QEnabled, enabled)
+	c.writeGate()
+	return c.injectedError(MethodSetVLAN8021QEnabled)
 }
 
 func (c *Client) SetPortPVID(_ context.Context, portID int, pvid int) error {

@@ -56,6 +56,7 @@ Arguments:
 
 ## Supported Resources
 
+- `tplinkeasysmart_vlan_8021q_mode`
 - `tplinkeasysmart_vlan_8021q`
 - `tplinkeasysmart_port_pvid`
 - `tplinkeasysmart_port_setting`
